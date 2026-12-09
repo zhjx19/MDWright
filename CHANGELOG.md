@@ -11,6 +11,38 @@
 
 ---
 
+## v3.8.1（2026-12-09）
+
+**本次改动：截图直接转成「文字 + `$公式$`」进文档；导出成功后一键打开产物**
+
+**新增**
+
+- **截图转文字**：编辑区 `Ctrl+Shift+V`，或右键「粘贴为文字（图片 → Markdown）」，把剪贴板里的图片交给视觉模型，按固定提示词转写成 Markdown（文字按原顺序、公式 `$...$` / `$$...$$`、表格与列表照原样、认不出的字用 □），直接插到取图时的光标处，不落图片文件。前端用 canvas 缩到最长边 1600px、白底 PNG（省 token、防透明区发灰）；提示词固定在服务端 `llm_client.VISION_PROMPT`，温度锁 0.1。普通 `Ctrl+V` 行为不变（仍存 `.assets` 并插 `![](路径)`），两条路径共用同一张写盘函数 `saveAndInsertImage()`。
+- **识图模型可配**：AI 设置新增「识图模型」下拉，首项「自动」——DeepSeek 后端留空即用 `deepseek-flash`（只有它收图，`deepseek-chat` / `deepseek-reasoner` 发图会 400），其他后端沿用当前模型；`LLM_DEFAULTS` 增加 `vision_model` 并参与配置归一。
+- **`GET /api/open-path`**：用系统默认程序打开导出产物（空 / 不存在 / 目录一律 400，与 `/api/reveal` 同一条口径）。注意路由不能叫 `/api/open-file`——那个名字已被浏览器模式的原生「打开」框占用。
+
+**变更**
+
+- **导出成功提示**：Word / PDF 导出后的按钮由「打开所在目录」改为「打开文件」（系统默认程序打开该产物），「打开所在目录」保留为第二个按钮。`showToast()` 支持多动作（`opts.acts`，旧的 `label` / `fn` 仍可用），动作按钮的停留时间统一 9 秒。
+
+**修复**
+
+- **截图转文字的公式定界符**：模型即使收到「用 `$...$`」的提示，仍常按网页习惯回 `\(...\)` 行内公式（DeepSeek 实测如此），粘进文档后与全项目 `$` 口径不一致。修法两层：提示词显式写明「不要用 `\(...\)` 或 `\[...\]`」；`/api/image-to-md` 返回前用 `_normalize_md_math()` 走 Word 导出同一套 `_normalize_tex_delims()` 兜底，`\(..\)` → `$..$`、`\[..\]` → `$$..$$`，围栏代码块与行内代码原样、幂等，`md_pandoc` 不可用时原样返回。
+
+**测试**
+
+- 新增 `tests/_test_open_path.py`：空 / 不存在 / 目录被拒、真文件交给打开器（替换成记录器，不启动 Word），并静态校验两处导出提示都接了新端点、按钮顺序正确。
+- 新增 `tests/_test_vision_md.py`：模型解析（DeepSeek 留空 → `deepseek-flash`、显式填优先、其他后端沿用当前模型）、请求体形状（OpenAI 兼容 `image_url` 内容块 / Ollama `images`）、提示词与温度、缺图 / 非图 / 超大图、模型报错以 `200 + ok:false` 回传、公式定界符归一（含围栏与行内代码原样、幂等、路由端到端）。
+- 新增 `tests/_test_vision_ui.py`：真浏览器里普通 `Ctrl+V` 仍插图片、`Ctrl+Shift+V` 把转写结果插进正文、失败弹「改为插入图片」且不落图。
+- `MD_SERVER_VERSION 85 → 88`（打开产物、截图转文字、公式归一各一条）。
+
+**验证**
+
+- `python\python.exe tests\run_all.py`：83 用例，PASS 77 / SKIP 5 / FAIL 1。5 个 SKIP 为缺 playwright；1 个 FAIL 是 `_test_rag_e2e.py`（本机未装外部 `rag-assistant`，与本次改动无关）。
+- 改动收尾后单跑 `vision_md / vision_ui / export_ui / docx_font_ui / menu_ui / diagram_export_ui / ctx_submenu / llm_websearch`：8 PASS / 0 FAIL。
+
+---
+
 ## v3.8.0（2026-11-05）
 
 **本次改动：新增查找 / 替换（Ctrl+F / Ctrl+H）；预览与 Word 导出识别 `\(...\)` / `\[...\]` 公式**

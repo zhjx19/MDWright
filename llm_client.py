@@ -9,6 +9,9 @@
   - DeepSeek:   https://api.deepseek.com/v1/chat/completions（一等支持：默认地址与模型预设；
                 deepseek-reasoner 不支持采样参数，请求体不带 temperature，否则可能 400）
 
+识图（chat_vision）：把截图转成 Markdown。OpenAI 兼容族用 image_url 内容块，
+Ollama 用 messages[].images。DeepSeek 侧只有 deepseek-flash 收图，其余模型会 400。
+
 base_url 填到根或 /v1 均可，自动补全。模型列表、配置校验、调用超时与错误归一互相独立，
 供 md_server.py 注解/润色/测试共用。
 """
@@ -146,6 +149,65 @@ class LLMClient:
             if self.model:
                 p["model"] = self.model
             payload = json.dumps(p).encode("utf-8")
+        return self._post(payload)
+
+    # ---- 截图转文字（图片 → Markdown，固定提示词）----
+    VISION_PROMPT = (
+        "你是文档转写助手。用户给一张截图（可能来自网页、PDF、课件或拍照），"
+        "请把它原样转写成 Markdown：\n"
+        "1. 按原文顺序输出全部文字，不要概括、不要解释、不要写「以下是」这类引导语，"
+        "只输出转写结果本身。\n"
+        "2. 公式一律用 LaTeX：行内公式写 $...$，独立成行的公式写 $$...$$；"
+        "不要用 \\(...\\) 或 \\[...\\] 这两种定界符。\n"
+        "3. 表格用 Markdown 表格；列表保留层级与序号；能判断标题级别就用 # / ##，"
+        "拿不准就不要加标题标记。\n"
+        "4. 只有原文本身是代码才用围栏代码块（并在围栏后标语言），正文不要包进代码围栏。\n"
+        "5. 手写旁注、编号、页眉页脚按出现顺序保留；确实认不出的字用 □ 占位，不要臆造。")
+
+    def chat_vision(self, data_url, prompt=None, max_tokens=None):
+        """把一张图（data URL 或纯 base64）转成文字，返回模型原文。
+
+        转写要稳定，温度固定 0.1（不跟随用户给对话设的 temperature）。
+        Ollama 用 messages[].images，OpenAI 兼容族用 image_url 内容块。
+        """
+        mt = max_tokens or self.max_tokens
+        sysp = prompt or self.VISION_PROMPT
+        ask = "请转写这张图。"
+        if self.backend == "ollama":
+            b64 = data_url.split(",", 1)[1] if "," in data_url else data_url
+            payload = json.dumps({
+                "model": self.model,
+                "messages": [{"role": "system", "content": sysp},
+                             {"role": "user", "content": ask, "images": [b64]}],
+                "stream": False,
+                "options": {"num_predict": mt, "temperature": 0.1},
+            }).encode("utf-8")
+        elif self.backend in self.OPENAI_LIKE:
+            if not self.model:
+                label = "DeepSeek" if self.backend == "deepseek" else "OpenAI 兼容"
+                raise LLMError("%s 后端需先在 LLM 设置中选择识图模型" % label)
+            p = {"model": self.model,
+                 "messages": [{"role": "system", "content": sysp},
+                              {"role": "user", "content": [
+                                  {"type": "text", "text": ask},
+                                  {"type": "image_url", "image_url": {"url": data_url}}]}],
+                 "max_tokens": mt}
+            if not self._is_reasoner():
+                p["temperature"] = 0.1
+            payload = json.dumps(p).encode("utf-8")
+        else:                                  # LM Studio 等 /v1 兼容端点
+            p = {"messages": [{"role": "system", "content": sysp},
+                              {"role": "user", "content": [
+                                  {"type": "text", "text": ask},
+                                  {"type": "image_url", "image_url": {"url": data_url}}]}],
+                 "max_tokens": mt, "temperature": 0.1}
+            if self.model:
+                p["model"] = self.model
+            payload = json.dumps(p).encode("utf-8")
+        return self._post(payload)
+
+    def _post(self, payload):
+        """发一次 chat 请求并取回正文（OpenAI 与 Ollama 的响应形状在这里收敛）。"""
         req = urllib.request.Request(self._chat_url(), data=payload,
                                      headers=self._headers(), method="POST")
         try:

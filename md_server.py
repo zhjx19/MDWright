@@ -73,10 +73,10 @@ except Exception as _e:
 PORT = int(os.environ.get("MD_PORT") or 18766)
 HERE = os.path.dirname(os.path.abspath(__file__))
 EDITOR_HTML = os.path.join(HERE, "mdwright.html")
-MD_SERVER_VERSION = 85  # 每次服务端路由/能力变更时 +1；md_launch 依此自愈换代
+MD_SERVER_VERSION = 88  # 每次服务端路由/能力变更时 +1；md_launch 依此自愈换代
 # 应用版本号（「关于」窗口显示）：单一来源在这里，/api/version 带出 app 字段。
 # 发版时必须与 CHANGELOG 首段、MD_SERVER_VERSION 同步（见 AGENTS.md「发布必改三处」）。
-APP_VERSION = "3.8.0"
+APP_VERSION = "3.8.1"
 SETTINGS_PATH = os.path.join(HERE, "runtime", "settings.json")
 
 # .smd 自包含文档格式（v1.2.0）；导入失败落错误日志，相关路由返回明确错误而非静默
@@ -116,6 +116,7 @@ def _rewrite_assets_ref(text, old, new):
 # ---------------------------------------------------------------------------
 ANNOT_NAME = "annotations.json"
 LLM_DEFAULTS = {"backend": "lmstudio", "base_url": "", "model": "", "api_key": "",
+                "vision_model": "",   # 识图模型；留空按后端自动（DeepSeek→deepseek-flash）
                 "timeout": 180, "max_tokens": 2048, "temperature": 0.7,
                 "web_search": None}   # web_search 由 _norm_web_search_config 填充
 WS_DEFAULTS = {"enabled": False, "backend": "duckduckgo", "api_key": "",
@@ -198,7 +199,7 @@ def _norm_llm_config(cfg):
     backend = str(cfg.get("backend") or "").lower()
     if backend in ("lmstudio", "ollama", "openai", "deepseek"):
         out["backend"] = backend
-    for k in ("base_url", "model", "api_key"):
+    for k in ("base_url", "model", "api_key", "vision_model"):
         v = cfg.get(k)
         out[k] = v.strip() if isinstance(v, str) else ""
     for k, lo, hi in (("timeout", 5, 600), ("max_tokens", 64, 32768)):
@@ -249,6 +250,35 @@ def _llm_from_request(obj):
     if _llm is None:
         raise _LLM_ERR("llm_client.py 加载失败，详见 runtime/_llm.err")
     return _llm.LLMClient(_llm_config_from_request(obj))
+
+
+# 识图（截图转 Markdown）：模型留空时按后端自动。DeepSeek 只有 deepseek-flash 收图，
+# deepseek-chat / deepseek-reasoner 发图会 400；其他后端沿用当前模型。
+_VISION_MODEL_AUTO = {"deepseek": "deepseek-flash"}
+MAX_IMAGE_DATA_URL = 20 * 1024 * 1024   # data URL 字符数上限（前端已缩到 ≤1600px）
+
+
+def _vision_model_for(cfg):
+    cfg = cfg if isinstance(cfg, dict) else {}
+    m = str(cfg.get("vision_model") or "").strip()
+    if m:
+        return m
+    backend = str(cfg.get("backend") or "").lower()
+    return _VISION_MODEL_AUTO.get(backend, str(cfg.get("model") or "").strip())
+
+
+def _normalize_md_math(md):
+    """识图结果归一：\\(..\\) → $..$、\\[..\\] → $$..$$。
+
+    提示词已要求 $ 口径，但模型常按网页习惯回 \\(..\\)（实测 DeepSeek 如此）。
+    复用 Word 导出里的同一实现（围栏代码块与行内代码原样、幂等），
+    md_pandoc 不可用时原样返回，不让归一本身成为失败点。
+    """
+    try:
+        import md_pandoc
+        return md_pandoc._normalize_tex_delims(md)
+    except Exception:
+        return md
 
 
 _LLM_ERR = _llm.LLMError if _llm is not None else RuntimeError
@@ -847,6 +877,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # /select, 与路径必须拼成一个参数字符串，否则资源管理器把路径当独立参数
                 subprocess.Popen('explorer /select,"%s"' % os.path.normpath(target),
                                  creationflags=0x08000000)
+                self._send(200, json.dumps({"ok": True}, ensure_ascii=False))
+            except Exception as e:
+                self._send(500, json.dumps({"ok": False, "error": str(e)},
+                                           ensure_ascii=False))
+            return
+        if u.path == "/api/open-path":
+            # 用系统默认程序打开导出产物（导出后最常用的一步）。
+            # 与 /api/reveal 同样只接受已存在的**文件**路径，不做任意命令执行
+            # （注意别叫 /api/open-file：那是浏览器模式的原生「打开」框）
+            q = urllib.parse.parse_qs(u.query)
+            target = q.get("path", [""])[0]
+            if not target or not os.path.isfile(target):
+                self._send(400, json.dumps({"ok": False, "error": "文件不存在"},
+                                           ensure_ascii=False))
+                return
+            try:
+                full = os.path.normpath(target)
+                if sys.platform.startswith("win"):
+                    os.startfile(full)              # 仅 Windows 存在该函数
+                elif sys.platform == "darwin":
+                    subprocess.Popen(["open", full])
+                else:
+                    subprocess.Popen(["xdg-open", full])
                 self._send(200, json.dumps({"ok": True}, ensure_ascii=False))
             except Exception as e:
                 self._send(500, json.dumps({"ok": False, "error": str(e)},
@@ -1579,6 +1632,50 @@ class Handler(http.server.BaseHTTPRequestHandler):
                            "application/json; charset=utf-8")
             except Exception as e:
                 self._send(500, json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
+            return
+        # ---- 截图转 Markdown：前端把剪贴板图片缩到 ≤1600px 后以 data URL 传来 ----
+        if u.path == "/api/image-to-md":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                obj = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            except Exception as e:
+                self._send(200, json.dumps({"ok": False, "error": "请求体解析失败: %s" % e},
+                                           ensure_ascii=False),
+                           "application/json; charset=utf-8")
+                return
+            img = obj.get("dataUrl") if isinstance(obj, dict) else ""
+            if not isinstance(img, str) or not img.startswith("data:image/"):
+                self._send(400, json.dumps({"ok": False, "error": "缺少图片（需要 data:image/… 形式）"},
+                                           ensure_ascii=False),
+                           "application/json; charset=utf-8")
+                return
+            if len(img) > MAX_IMAGE_DATA_URL:
+                self._send(400, json.dumps({"ok": False, "error": "图片过大（超过 20MB），请缩小后重试"},
+                                           ensure_ascii=False),
+                           "application/json; charset=utf-8")
+                return
+            try:
+                if _llm is None:
+                    raise _LLM_ERR("llm_client.py 加载失败，详见 runtime/_llm.err")
+                cfg = _llm_config_from_request(obj)
+                model = _vision_model_for(cfg)
+                if not model:
+                    raise _LLM_ERR("请在 AI 设置里选择识图模型（DeepSeek 后端用 deepseek-flash）")
+                cfg["model"] = model
+                markdown = _llm.LLMClient(cfg).chat_vision(img)
+                # 模型常把行内公式写成 \(..\)：归一到 $..$ / $$..$$ 再回前端
+                markdown = _normalize_md_math(markdown)
+                if not markdown.strip():
+                    raise _LLM_ERR("模型没有返回内容")
+                self._send(200, json.dumps({"ok": True, "markdown": markdown, "model": model},
+                                           ensure_ascii=False),
+                           "application/json; charset=utf-8")
+            except _LLM_ERR as e:
+                self._send(200, json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(500, json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False),
+                           "application/json; charset=utf-8")
             return
         # ---- LLM 动作路由：业务性失败（连不上/没模型）一律 200 + ok:false，前端统一读 error ----
         if u.path in ("/api/llm-models", "/api/llm-test", "/api/annotate", "/api/rewrite"):

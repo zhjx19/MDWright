@@ -769,7 +769,7 @@
 </div>
 <div id="llmOverlay" hidden>
   <div id="llmPanel">
-    <div class="ts-head"><span>AI 设置（润色 / 智能备注）</span><button id="llmClose" title="关闭">×</button></div>
+    <div class="ts-head"><span>AI 设置（润色 / 智能备注 / 截图转文字）</span><button id="llmClose" title="关闭">×</button></div>
     <div class="ts-body">
       <div class="ts-row"><label>后端</label>
         <select id="llmBackend" style="width:210px;background:#1a1d24;color:#e8eaed;border:1px solid rgba(128,128,128,.35);border-radius:6px;padding:4px 6px;">
@@ -787,6 +787,8 @@
           <select id="llmModel" style="width:150px;background:#1a1d24;color:#e8eaed;border:1px solid rgba(128,128,128,.35);border-radius:6px;padding:4px 6px;"></select>
           <div id="llmRefresh" class="sv-mini">刷新</div>
         </div></div>
+      <div class="ts-row"><label>识图模型（截图转文字；留空按后端自动）</label>
+        <select id="llmVisionModel" style="width:210px;background:#1a1d24;color:#e8eaed;border:1px solid rgba(128,128,128,.35);border-radius:6px;padding:4px 6px;"></select></div>
       <div class="ts-row"><label>超时（秒）</label><input id="llmTimeout" type="number" min="5" max="600" step="5"></div>
       <div class="ts-row"><label>最大输出 tokens</label><input id="llmMaxTok" type="number" min="64" max="32768" step="64"></div>
       <div class="ts-row"><label>温度 temperature（0~2）</label><input id="llmTemp" type="number" min="0" max="2" step="0.1"></div>
@@ -2569,6 +2571,7 @@ function parseMarkdown(src, fx){
     {t:'剪切',k:'cut',hint:'Ctrl+X'},
     {t:'复制',k:'copy',hint:'Ctrl+C'},
     {t:'粘贴',k:'paste',hint:'Ctrl+V'},
+    {t:'粘贴为文字（图片 → Markdown）',k:'pasteText',hint:'Ctrl+Shift+V'},
     {sep:1},
     {t:'标题',sub:[
       {t:'一级标题',k:'fmt:H1'},
@@ -2675,6 +2678,7 @@ function parseMarkdown(src, fx){
     if(kind==='insImage'){ insertImage(); return; }
     if(kind==='insFootnote'){ insertFootnote(); return; }
     if(kind==='runSel'){ runSelection(); return; }
+    if(kind==='pasteText'){ imageToMarkdown(); return; }
     if(kind==='paste'){
       /* 127.0.0.1 是安全上下文，可以读剪贴板；readText 需要用户手势，这里就在点击里调用 */
       if(!(navigator.clipboard&&navigator.clipboard.readText)){
@@ -3099,6 +3103,13 @@ function parseMarkdown(src, fx){
       .then(function(j){ if(!j||!j.ok){ showToast('打开失败：'+((j&&j.error)||'未知错误')); } })
       .catch(function(e){ showToast('打开失败：'+e.message); });
   }
+  /* 打开导出产物本身：交给系统默认程序（Word / PDF 阅读器），比「打开所在目录」少一步 */
+  function openExportedFile(p){
+    fetch('/api/open-path?path='+encodeURIComponent(p))
+      .then(function(r){return r.json();})
+      .then(function(j){ if(!j||!j.ok){ showToast('打开失败：'+((j&&j.error)||'未知错误')); } })
+      .catch(function(e){ showToast('打开失败：'+e.message); });
+  }
   /* 导出前先弹原生「保存为」框：可改目录与文件名，覆盖已有文件由系统确认。
      取消（path 为空）则什么都不做，绝不悄悄写到别处。 */
   function askSavePath(ext, suggestName, cb){
@@ -3272,7 +3283,8 @@ function parseMarkdown(src, fx){
               var total=j.diagramTotal||0, got=j.diagrams||0;
               var note=(total>got)?('；'+(total-got)+' 张图表没渲染成功，仍是代码块'):'';
               showToast('已导出：'+j.path+note, false,
-                {label:'打开所在目录', fn:function(){ revealFile(j.path); }});
+                {acts:[{label:'打开文件', fn:function(){ openExportedFile(j.path); }},
+                       {label:'打开所在目录', fn:function(){ revealFile(j.path); }}]});
             }
             else{ showToast('导出失败：'+((j&&j.error)||'未知错误')); }
           }).catch(function(e){ docxBusy=false; showToast('导出失败：'+e.message); });
@@ -3298,7 +3310,8 @@ function parseMarkdown(src, fx){
           clearTimeout(timer);
           pagedBusy=false;
           if(j&&j.ok){ showToast('已导出 '+j.pages+' 页：'+j.path, false,
-            {label:'打开所在目录', fn:function(){ revealFile(j.path); }}); }
+            {acts:[{label:'打开文件', fn:function(){ openExportedFile(j.path); }},
+                   {label:'打开所在目录', fn:function(){ revealFile(j.path); }}]}); }
           else{ showToast('导出失败：'+((j&&j.error)||'未知错误')); }
         }).catch(function(e){
           clearTimeout(timer);
@@ -3369,23 +3382,28 @@ function parseMarkdown(src, fx){
     var d = document.createElement('div');
     d.className = 'md-toast' + (isErr ? ' err' : '');
     d.textContent = s;
-    if (opts && opts.label) {
+    /* 动作按钮：可给一个（opts.label/opts.fn）或多个（opts.acts，按顺序排列，
+       例如「打开文件」在前、「打开所在目录」在后） */
+    var acts = (opts && opts.acts) || ((opts && opts.label) ? [{label: opts.label, fn: opts.fn}] : []);
+    acts.forEach(function(a){
+      if (!a || !a.label) return;
       var b = document.createElement('button');
       b.className = 'md-toast-act';
-      b.textContent = String(opts.label);
+      b.textContent = String(a.label);
       b.addEventListener('click', function(){
         if (d.parentNode) d.parentNode.removeChild(d);
-        try { if (opts.fn) opts.fn(); } catch (e) {}
+        try { if (a.fn) a.fn(); } catch (e) {}
       });
       d.appendChild(b);
-    }
+    });
     box.appendChild(d);
     requestAnimationFrame(function(){ d.classList.add('show'); });
-    var ttl = (opts && opts.label) ? 9000 : (isErr ? 6000 : 3200);
+    var ttl = acts.length ? 9000 : (isErr ? 6000 : 3200);
     setTimeout(function(){
       d.classList.remove('show');
       setTimeout(function(){ if (d.parentNode) d.parentNode.removeChild(d); }, 260);
     }, ttl);
+    return d;   /* 调用方可在完成时提前收掉（例如「正在识别…」） */
   }
   /* ---- 未落盘草稿保护（按文件路径隔离）----
      规则：打开文档时，若本地草稿与磁盘内容不一致 → 恢复草稿（磁盘版本绝不覆盖），
@@ -4180,6 +4198,14 @@ function parseMarkdown(src, fx){
       if(liveEditing) liveCommit();   /* 先落地块内编辑，再保存 */
       document.getElementById('btnSave').click();
     }
+    /* Ctrl+Shift+V：截图转文字（不是粘贴普通图片）。输入框里让给原生粘贴 */
+    if ((e.ctrlKey||e.metaKey) && e.shiftKey && (e.key==='v'||e.key==='V')){
+      var ae=document.activeElement;
+      var tag=ae&&ae.tagName?ae.tagName.toUpperCase():'';
+      if (tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||(ae&&ae.isContentEditable&&ae!==editor)) return;
+      e.preventDefault();
+      imageToMarkdown();
+    }
   });
   var quickDirs = null;
   function fillQuickDirs(){
@@ -4299,6 +4325,109 @@ function parseMarkdown(src, fx){
     var name = (document.getElementById('svName').value.trim() || '未命名').replace(/\.(md|smd)$/i, '') + fmt;
     saveAsTo(dir, name, getText());
   });
+  /* ── 截图转文字（图片 → Markdown）─────────────────────────────
+     与普通粘贴严格分开：Ctrl+V 仍把图片存进 .assets 并插 ![](路径)；
+     右键「粘贴为文字」或 Ctrl+Shift+V 才走视觉模型，只回填文字、不落图片文件。
+     提示词固定在服务端 llm_client.VISION_PROMPT，前端不可改。 */
+  var imgToMdBusy=false;
+  function clipboardImageBlob(){          /* 剪贴板里的第一张图；没有则 null */
+    if(!(navigator.clipboard&&navigator.clipboard.read)) return Promise.resolve(null);
+    return navigator.clipboard.read().then(function(items){
+      for(var i=0;i<items.length;i++){
+        var types=items[i].types||[];
+        for(var k=0;k<types.length;k++){
+          if(types[k].indexOf('image/')===0){ return items[i].getType(types[k]); }
+        }
+      }
+      return null;
+    });
+  }
+  /* 缩到最长边 ≤ maxSide 的 PNG dataURL：省 token、省往返；白底避免透明区发灰 */
+  function shrinkImageBlob(blob,maxSide){
+    return new Promise(function(resolve,reject){
+      var fr=new FileReader();
+      fr.onload=function(){
+        var im=new Image();
+        im.onload=function(){
+          var w=im.naturalWidth||im.width, h=im.naturalHeight||im.height;
+          var scale=Math.min(1, maxSide/Math.max(w,h));
+          var cw=Math.max(1,Math.round(w*scale)), ch=Math.max(1,Math.round(h*scale));
+          var cv=document.createElement('canvas');
+          cv.width=cw; cv.height=ch;
+          var cx=cv.getContext('2d');
+          cx.fillStyle='#fff'; cx.fillRect(0,0,cw,ch);
+          cx.drawImage(im,0,0,cw,ch);
+          resolve(cv.toDataURL('image/png'));
+        };
+        im.onerror=function(){ reject(new Error('图片解码失败')); };
+        im.src=fr.result;
+      };
+      fr.onerror=function(){ reject(new Error('图片读取失败')); };
+      fr.readAsDataURL(blob);
+    });
+  }
+  function imageToMarkdown(){
+    if(imgToMdBusy){ showToast('正在识别上一张图片，请稍候…'); return; }
+    if(!currentFile){ showToast('请先保存文档再粘贴截图（Ctrl+S）'); openSaveAs(); return; }
+    if(!(navigator.clipboard&&navigator.clipboard.read)){
+      showToast('当前内核读不到剪贴板图片，请改用「插入 → 图片」后再手动转写');
+      return;
+    }
+    imgToMdBusy=true;
+    var caret=getSel();          /* 识别期间用户可能挪光标：先钉住插入点 */
+    var blob0=null;
+    var busy=showToast('正在识别图片…');
+    var done=function(){ if(busy&&busy.parentNode) busy.parentNode.removeChild(busy); imgToMdBusy=false; };
+    clipboardImageBlob()
+      .then(function(blob){
+        if(!blob) throw new Error('剪贴板里没有图片（先截图或复制图片）');
+        blob0=blob;
+        return shrinkImageBlob(blob,1600);
+      })
+      .then(function(dataUrl){
+        return fetch('/api/image-to-md',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({dataUrl:dataUrl})})
+          .then(function(r){return r.json();})
+          .then(function(j){
+            if(!(j&&j.ok)) throw new Error((j&&j.error)||'识别失败');
+            return String(j.markdown||'');
+          });
+      })
+      .then(function(md){
+        setSel(caret.e,caret.e);
+        insertPlainText(md);
+        var n=(md.match(/[一-鿿]/g)||[]).length;
+        showToast(md.trim()?('已转为文字'+(n?('（'+n+' 字）'):'')):'识别结果为空，未写入');
+      })
+      .catch(function(e){
+        var msg=(e&&e.message)||String(e);
+        if(/NotAllowed|denied|permission/i.test(msg)){
+          msg='浏览器拒绝了剪贴板读取，请点一下编辑区再按 Ctrl+Shift+V';
+        }
+        var opts=blob0?{label:'改为插入图片', fn:function(){ saveAndInsertImage(blob0,caret); }}:undefined;
+        showToast('图片识别失败：'+msg,true,opts);
+      })
+      .then(done,done);
+  }
+  /* 图片落盘 + 插入 ![](相对路径)：普通粘贴与「改为插入图片」共用同一条写盘路径 */
+  function saveAndInsertImage(blob,caret){
+    var fr=new FileReader();
+    fr.onload=function(){
+      /* 写盘唯一入口（SSOT）：一律走服务端 /api/paste-image，
+          服务端按容器落位（.md→<stem>.assets，.smd→包内 assets/） */
+      var __p = fetch('/api/paste-image',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({docPath:currentFile,dataUrl:fr.result})}).then(function(r){return r.json();});
+      Promise.resolve(__p)
+        .then(function(j){
+          if (j && j.ok) {
+            var ins = '![](' + j.rel + ')';
+            setSel(caret.e, caret.e);
+            insertPlainText(ins);   /* execCommand 路径自带 input 事件 */
+          } else { showToast('图片保存失败：'+((j&&j.error)||'未知错误')); }
+        }).catch(function(er){ showToast('图片保存失败：'+er.message); });
+    };
+    fr.readAsDataURL(blob);
+  }
   editor.addEventListener('paste', function(e){
     var items = (e.clipboardData || window.clipboardData).items;
     if (!items) return;
@@ -4312,22 +4441,7 @@ function parseMarkdown(src, fx){
         }
         var blob = items[i].getAsFile();
         var caret = getSel();   /* 异步落盘期间用户可能移动光标：先存插入点 */
-        var fr = new FileReader();
-        fr.onload = function(){
-          /* 写盘唯一入口（SSOT）：一律走服务端 /api/paste-image，
-              服务端按容器落位（.md→<stem>.assets，.smd→包内 assets/） */
-          var __p = fetch('/api/paste-image',{method:'POST',headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({docPath:currentFile,dataUrl:fr.result})}).then(function(r){return r.json();});
-          Promise.resolve(__p)
-            .then(function(j){
-              if (j && j.ok) {
-                var ins = '![](' + j.rel + ')';
-                setSel(caret.e, caret.e);
-                insertPlainText(ins);   /* execCommand 路径自带 input 事件 */
-              } else { showToast('图片保存失败：'+((j&&j.error)||'未知错误')); }
-            }).catch(function(er){ showToast('图片保存失败：'+er.message); });
-        };
-        fr.readAsDataURL(blob);
+        saveAndInsertImage(blob, caret);
         return;
       }
     }
@@ -5250,6 +5364,7 @@ function parseMarkdown(src, fx){
       var o=document.createElement('option');
       o.value=''; o.textContent='（点「刷新」拉取模型列表）';
       sel.appendChild(o); sel.value='';
+      llmVisionFill(models);   /* 空列表也要有「自动」这一项可选 */
       return;
     }
     for(var i=0;i<models.length;i++){
@@ -5264,7 +5379,36 @@ function parseMarkdown(src, fx){
       sel.insertBefore(op2,sel.firstChild);
       sel.value=selected;
     }
+    llmVisionFill(models);   /* 同一份模型列表也刷到识图下拉（保留已选值） */
   }
+  /* 识图模型下拉：首项「自动」= 服务端按后端给默认（DeepSeek→deepseek-flash）。
+     选中值单独存 llmVisionWant：拉列表时会重建 options，不能靠 select 自己记住。 */
+  var llmVisionWant='';
+  function llmVisionFill(models){
+    var sel=document.getElementById('llmVisionModel');
+    if(!sel) return;
+    sel.innerHTML='';
+    var auto=document.createElement('option');
+    auto.value=''; auto.textContent='（自动：DeepSeek 用 deepseek-flash）';
+    sel.appendChild(auto);
+    var list=models||[];
+    for(var i=0;i<list.length;i++){
+      if(!list[i]) continue;
+      var op=document.createElement('option');
+      op.value=list[i]; op.textContent=list[i];
+      sel.appendChild(op);
+    }
+    if(llmVisionWant&&list.indexOf(llmVisionWant)<0){
+      var ox=document.createElement('option');
+      ox.value=llmVisionWant; ox.textContent=llmVisionWant+'（列表外）';
+      sel.appendChild(ox);
+    }
+    sel.value=llmVisionWant||'';
+  }
+  document.getElementById('llmVisionModel').addEventListener('change',function(){
+    llmVisionWant=this.value||'';
+  });
+  llmVisionFill([]);   /* 打开面板前下拉也有「自动」这一项，不留空壳 */
   function wsCfgFromForm(){
     return {
       enabled:document.getElementById('wsEnabled').checked,
@@ -5311,6 +5455,7 @@ function parseMarkdown(src, fx){
       backend:document.getElementById('llmBackend').value,
       base_url:document.getElementById('llmBase').value.trim(),
       model:document.getElementById('llmModel').value,
+      vision_model:llmVisionWant||'',
       api_key:document.getElementById('llmKey').value.trim(),
       timeout:parseInt(document.getElementById('llmTimeout').value,10)||180,
       max_tokens:parseInt(document.getElementById('llmMaxTok').value,10)||2048,
@@ -5351,6 +5496,7 @@ function parseMarkdown(src, fx){
       document.getElementById('wsCustomUrl').value=ws.custom_url||'';
       document.getElementById('wsMax').value=ws.max_results||3;
       wsSyncRows();
+      llmVisionWant=c.vision_model||'';
       llmFillModels(c.model?[c.model]:[],c.model);
       if(j.rag){
         document.getElementById('ragPath').value=j.rag.path||'';
