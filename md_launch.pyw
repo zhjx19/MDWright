@@ -9,14 +9,15 @@ Explorer 右键 / 双击传入 .md 路径时：
    清掉旧服务进程后自行拉起最新版（自愈换代，用户无感）
 3. 通知后端打开浏览器到对应 ?file= 页面
 
-多开：**不做窗口互斥**。每个打开的 .md 得到自己的内嵌窗口/浏览器标签，
-共享同一个本地服务，各自独立关闭（后端只在所有窗口都关闭后自动退出，
-由 md_server 的按会话看门狗判定）。版本换代仅当服务版本不匹配时执行，
-不影响正常多开。
+双击 .md：**已有窗口则转交**。用 Win32 隐藏窗口判断实例是否活着；活着就
+WM_COPYDATA 把路径交给它，再由页面轮询服务队列在当前窗口开新标签；窗口
+不存在（服务还在但进程已退）则开新窗口，文件作首个标签。冷启动照常起服务
++ 内嵌窗口。
 """
 import sys
 import os
 import json
+import ctypes
 import socket
 import subprocess
 import threading
@@ -179,6 +180,44 @@ def wait_version(timeout=15):
     return False
 
 
+# 与 md_app.pyw 的隐藏消息窗口同一套契约：窗口在 = 实例在，直接 WM_COPYDATA 转交。
+MSG_WND_CLASS = "MDWrightOpenFileWnd1"
+WM_COPYDATA = 0x004A
+MD_COPY_OPEN = 0x4D44
+_ULONG_PTR = ctypes.c_ulonglong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_ulong
+
+
+class COPYDATASTRUCT(ctypes.Structure):
+    _fields_ = [("dwData", _ULONG_PTR), ("cbData", ctypes.c_ulong),
+                ("lpData", ctypes.c_void_p)]
+
+
+def handoff_to_running(path):
+    """把路径发给已有窗口；找不到窗口就返回 False，由调用方开新窗口。"""
+    if not path:
+        return False
+    try:
+        u = ctypes.windll.user32
+        u.FindWindowW.restype = ctypes.c_void_p
+        u.SendMessageTimeoutW.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]
+        u.SendMessageTimeoutW.restype = ctypes.c_void_p
+        hwnd = u.FindWindowW(MSG_WND_CLASS, None)
+        if not hwnd:
+            return False
+        buf = ctypes.create_unicode_buffer(path)
+        cds = COPYDATASTRUCT(MD_COPY_OPEN, ctypes.sizeof(buf),
+                             ctypes.addressof(buf))
+        res = _ULONG_PTR()
+        sent = u.SendMessageTimeoutW(
+            hwnd, WM_COPYDATA, 0, ctypes.c_void_p(ctypes.addressof(cds)),
+            0x0002, 2000, ctypes.byref(res))   # SMTO_ABORTIFHUNG
+        return bool(sent)
+    except Exception:
+        return False
+
+
 def open_in_browser(path):
     q = ("?file=" + urllib.parse.quote(path)) if path else ""
     try:
@@ -310,11 +349,13 @@ def open_ui(path, service_started_by_us=False):
 
 def main():
     path = sys.argv[1] if len(sys.argv) > 1 else None
-    # 不互斥窗口：多开的每个窗口独立打开对应文件；页面 no-store，
-    # 新窗口必然加载当前代码。服务仅版本不匹配时换代。
+    # 已有同版本实例：窗口还在就把路径交给它开新标签；窗口不在则开新窗口
+    # （首次双击、或窗口已关但服务仍活着，都能正常启动）。
     if port_open():
         if _version_matches(server_version()):
-            open_ui(path)   # 版本匹配，直接复用（服务已在跑，窗口立刻起）
+            if handoff_to_running(path):
+                return
+            open_ui(path)
             return
         # 旧版服务占着端口：自愈换代。这一支保持串行——先杀掉旧服务、等新服务就绪，
         # 再开窗口，避免窗口连到正在被替换的服务上。

@@ -73,10 +73,10 @@ except Exception as _e:
 PORT = int(os.environ.get("MD_PORT") or 18766)
 HERE = os.path.dirname(os.path.abspath(__file__))
 EDITOR_HTML = os.path.join(HERE, "mdwright.html")
-MD_SERVER_VERSION = 88  # 每次服务端路由/能力变更时 +1；md_launch 依此自愈换代
+MD_SERVER_VERSION = 89  # 每次服务端路由/能力变更时 +1；md_launch 依此自愈换代
 # 应用版本号（「关于」窗口显示）：单一来源在这里，/api/version 带出 app 字段。
 # 发版时必须与 CHANGELOG 首段、MD_SERVER_VERSION 同步（见 AGENTS.md「发布必改三处」）。
-APP_VERSION = "3.8.1"
+APP_VERSION = "3.9.0"
 SETTINGS_PATH = os.path.join(HERE, "runtime", "settings.json")
 
 # .smd 自包含文档格式（v1.2.0）；导入失败落错误日志，相关路由返回明确错误而非静默
@@ -598,6 +598,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                  "sessions": len(_LIVE_SESSIONS)},
                 ensure_ascii=False))
             return
+        if u.path == "/api/take-open":
+            # 页面轮询：取走最早投递的 .md 路径（无 ticket/超时确认）
+            path = ""
+            with _OPEN_LOCK:
+                if _OPEN_QUEUE:
+                    path = _OPEN_QUEUE.pop(0)
+            self._send(200, json.dumps({"ok": True, "path": path},
+                                       ensure_ascii=False),
+                       "application/json; charset=utf-8")
+            return
         if u.path == "/api/run-outputs":
             # 读回某文档已存档的运行结果（重开文档/刷新页面后恢复输出用）
             try:
@@ -1033,6 +1043,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if u.path in ("/api/ping", "/api/bye"):
             # sendBeacon 走 POST（pagehide 心跳/卸载通知），路由与 GET 同一实现
             self.do_GET()
+            return
+        if u.path == "/api/queue-open":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                obj = json.loads(self.rfile.read(length).decode("utf-8"))
+                path = str(obj.get("path", "") or "")
+                if path:
+                    with _OPEN_LOCK:
+                        _OPEN_QUEUE.append(path)
+                        del _OPEN_QUEUE[:-20]     # 防止无人取走时无限堆积
+                self._send(200, json.dumps({"ok": bool(path)},
+                                           ensure_ascii=False),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(500, json.dumps({"ok": False, "error": str(e)},
+                                           ensure_ascii=False))
             return
         if u.path == "/api/file":
             try:
@@ -2824,7 +2850,10 @@ _BYE_AT = [0.0]                     # 所有会话均已卸载的时间（0=无�
 _LIVE_SESSIONS = {}                 # 活跃页面会话: token -> 最后心跳时间
                                     # （token 由前端每标签生成，见 mdwright.html
                                     #  sessionToken；多窗口/多标签共享本服务）
-
+# 双击 .md 的转交队列：md_app 的消息窗口收到 WM_COPYDATA 后投递，页面轮询取走。
+# 不做 ticket/确认：native 窗口存在已由启动器保证，页面活着就必然取走。
+_OPEN_QUEUE = []
+_OPEN_LOCK = threading.Lock()
 
 def _live_tok(qs):
     """从 query string 取会话 token；缺失/损坏时归一为固定占位（兼容旧页面）"""

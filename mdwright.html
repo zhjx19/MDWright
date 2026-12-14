@@ -159,14 +159,46 @@
     margin:0; padding:10px 12px; background:var(--code-bg); border:1px solid var(--border);
     border-radius:8px; white-space:pre-wrap; font-family:var(--mono); font-size:12.5px;
     line-height:1.6; overflow:auto; max-height:56vh;}
+  /* ── 标签条：一文档一标签，点标签切换（文件名过长省略，完整路径看 title） ── */
+  #tabbar{
+    flex:0 0 auto; display:flex; align-items:stretch; gap:4px;
+    padding:4px 8px; background:var(--panel); border-bottom:1px solid var(--border);
+    overflow-x:auto; overflow-y:hidden; user-select:none; scrollbar-width:thin;
+  }
+  #tabbar .tab{
+    flex:0 0 auto; display:flex; align-items:center; gap:6px;
+    max-width:190px; padding:3px 6px 3px 10px; border:1px solid transparent;
+    border-radius:6px; color:var(--muted); font-size:12.5px; cursor:pointer;
+  }
+  #tabbar .tab:hover{background:var(--accent-soft); color:var(--text);}
+  #tabbar .tab.active{background:var(--editor-bg); border-color:var(--border); color:var(--text);}
+  #tabbar .tab-name{overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+  #tabbar .tab-close{
+    flex:0 0 auto; border:none; background:none; color:var(--muted);
+    font-size:15px; line-height:1; padding:0 2px; cursor:pointer; border-radius:4px;
+  }
+  #tabbar .tab-close:hover{color:var(--text); background:var(--accent-soft);}
+  #tabbar .outline-toggle{
+    flex:0 0 auto; width:24px; height:24px; margin-right:4px;
+    border:1px solid var(--border); border-radius:6px; background:var(--editor-bg);
+    color:var(--muted); font-size:15px; line-height:1; cursor:pointer;
+  }
+  #tabbar .outline-toggle:hover{background:var(--accent-soft); color:var(--text);}
   #main{flex:1 1 auto; display:flex; min-height:0;}
+  #workarea{flex:1 1 0; min-width:0; display:flex; flex-direction:column;}
+  #panes{flex:1 1 auto; display:flex; min-height:0;}
   .pane{min-height:0; overflow:auto;}
   #outline{
     flex:0 0 220px; border-right:1px solid var(--border);
     padding:14px 10px; background:var(--panel); font-size:13px;
   }
   #outline.hidden{display:none;}
+  body.outline-collapsed #outline{display:none;}
   #outline h4{margin:0 0 8px; color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:1px;}
+  #outline h4.ol-head{display:flex; align-items:center; justify-content:space-between;}
+  #outline .ol-collapse{border:none; background:none; color:var(--muted);
+    font-size:15px; line-height:1; padding:0 3px; cursor:pointer; border-radius:4px;}
+  #outline .ol-collapse:hover{background:var(--accent-soft); color:var(--text);}
   #outline .ol-item{
     padding:3px 6px; border-radius:6px; cursor:pointer; color:var(--muted);
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
@@ -422,8 +454,9 @@
   .markdown-body .code-wrap:hover .copy-btn{opacity:1;}
 
   @media print{
-    #toolbar,#status,#outline,#editorPane,#aiPane,#aiResizer,#findBar{display:none !important;}
+    #toolbar,#tabbar,#status,#outline,#editorPane,#aiPane,#aiResizer,#findBar{display:none !important;}
     #main{display:block;}
+    #workarea,#panes{display:block !important;}
     #previewPane{display:block !important; overflow:visible;}
     body,html{overflow:visible; background:#fff; color:#000;}
     .markdown-body{color:#000; max-width:none;}
@@ -602,6 +635,9 @@
 </div>
 <main id="main">
   <aside id="outline" class="pane"></aside>
+  <div id="workarea">
+    <div id="tabbar" role="tablist" aria-label="打开的文档"></div>
+    <div id="panes">
   <section id="editorPane" class="pane">
     <div id="editor" contenteditable="true" spellcheck="false" data-placeholder="在这里写 Markdown..." aria-label="Markdown 源码编辑区"></div>
   </section>
@@ -636,6 +672,8 @@
     </div>
     <div class="ai-foot">内容只发给你配置的 AI 后端</div>
   </aside>
+    </div>
+  </div>
 </main>
 <footer id="status">
   <span id="statFile" class="saved">默认文档</span>
@@ -1477,6 +1515,37 @@ function parseMarkdown(src, fx){
   var outlineEl=document.getElementById('outline');
   var fileInput=document.getElementById('fileInput');
 
+  /* ── 大纲栏收起 ─────────────────────────────────────────────
+     收起后 #outline 不占位，工作区占满；标签条左侧的按钮负责展开，
+     展开态在大纲标题右侧也有收起按钮。状态记 localStorage。 */
+  var OUTLINE_KEY='md-outline-collapsed';
+  function outlineCollapsed(){
+    try{ return localStorage.getItem(OUTLINE_KEY)==='1'; }catch(e){ return false; }
+  }
+  function applyOutlineState(){
+    var on=outlineCollapsed();
+    document.body.classList.toggle('outline-collapsed',on);
+    var b=document.getElementById('outlineToggle');
+    if(b){
+      b.textContent=on?'›':'‹';
+      b.title=on?'展开大纲':'收起大纲';
+      b.setAttribute('aria-label',b.title);
+    }
+  }
+  function setOutlineCollapsed(on){
+    try{ localStorage.setItem(OUTLINE_KEY,on?'1':'0'); }catch(e){}
+    applyOutlineState();
+  }
+  function outlineHeadHtml(){
+    return '<h4 class="ol-head">大纲<button class="ol-collapse" type="button" '
+         + 'title="收起大纲" aria-label="收起大纲">‹</button></h4>';
+  }
+  function bindOutlineCollapse(){
+    var b=outlineEl.querySelector('.ol-collapse');
+    if(b) b.addEventListener('click',function(){ setOutlineCollapsed(true); });
+  }
+  applyOutlineState();
+
   /* ── 后端断连保护 ────────────────────────────────────────────
      后端进程没了（被托盘退出、被测试/截图脚本抢端口后又释放、崩溃），
      页面还在，点任何按钮都只会弹出 fetch 的原文「Failed to fetch」——
@@ -2279,18 +2348,37 @@ function parseMarkdown(src, fx){
       var m=lines[i].match(/^(#{1,6})[ ]+(.*)$/);
       if(m){items.push({lvl:m[1].length,text:m[2].trim(),line:i});}
     }
-    if(items.length===0){outlineEl.innerHTML='<h4>大纲</h4><div class="ol-item" style="color:var(--muted)">暂无标题</div>';return;}
-    var html='<h4>大纲</h4>';
+    if(items.length===0){
+      outlineEl.innerHTML=outlineHeadHtml()+'<div class="ol-item" style="color:var(--muted)">暂无标题</div>';
+      bindOutlineCollapse();
+      return;
+    }
+    var html=outlineHeadHtml();
     for(var j=0;j<items.length;j++){
       var it=items[j];
       if(it.lvl>3) continue;
       html+='<div class="ol-item lvl-'+it.lvl+'" data-line="'+it.line+'">'+escapeHtml(it.text)+'</div>';
     }
     outlineEl.innerHTML=html;
+    bindOutlineCollapse();
     var ols=outlineEl.querySelectorAll('.ol-item[data-line]');
     for(var k=0;k<ols.length;k++){
       ols[k].addEventListener('click',function(){
         var ln=parseInt(this.getAttribute('data-line'),10);
+        /* 仅预览 / 即时渲染：编辑区隐藏，定位渲染侧同源标题（tagAnchorLines
+           已在标题上盖 data-anchor-line，与大纲取的是同一行号口径） */
+        if(document.body.classList.contains('view-preview')||
+           document.body.classList.contains('view-live')){
+          if(liveEditing) liveCommit();
+          render();
+          var head=preview.querySelector('[data-anchor-line="'+ln+'"]');
+          if(head){
+            var pane=document.getElementById('previewPane');
+            var pr=pane.getBoundingClientRect(), hr=head.getBoundingClientRect();
+            pane.scrollTop=Math.max(0,pane.scrollTop+hr.top-pr.top-24);
+            return;
+          }
+        }
         var pos=0;
         var ls=getText().split('\n');
         for(var p=0;p<ln;p++){pos+=ls[p].length+1;}
@@ -2994,7 +3082,13 @@ function parseMarkdown(src, fx){
       return;
     }
     var rd=new FileReader();
-    rd.onload=function(){setText(rd.result);scheduleRender();scheduleSave();addRecent(null,f.name);updateFileIndicator(f.name);if(typeof aiResetSession==='function') aiResetSession('已切换文档，开始新对话');};
+    rd.onload=function(){
+      if(!confirmLeave(curTab(),'打开新文档')) return;
+      captureTab();
+      var t=makeTab({name:f.name, builtin:-1});
+      activateLoadedTab(t, String(rd.result), '已载入（浏览器文件）');
+      addRecent(null,f.name);
+    };
     rd.readAsText(f);
     fileInput.value='';
   });
@@ -3553,6 +3647,151 @@ function parseMarkdown(src, fx){
      该键无文件上下文——恢复它会让相对路径图片丢失基址（404）且内容陈旧。
      此处一次性清理历史残留。 */
   try{localStorage.removeItem(STORE_KEY);}catch(e){}
+  /* ── 多标签页 ─────────────────────────────────────────────
+     tabs 保存每篇文档的正文 / 选区 / 滚动 / 保存态；currentFile 等全局量
+     始终是"活动标签"的镜像，保存 / 导出 / AI 等既有代码不用改。 */
+  var tabs=[], activeTabId=null, tabSeq=0;
+  var tabbarEl=document.getElementById('tabbar');
+  function tabNameOf(path){
+    return path ? (String(path).replace(/^.*[\\\/]/,'')||'未命名.md') : '未命名.md';
+  }
+  function uniqueUntitled(){
+    var used={};
+    for(var i=0;i<tabs.length;i++) used[tabs[i].name]=1;
+    var n=1, name='未命名.md';
+    while(used[name]){ n++; name='未命名 '+n+'.md'; }
+    return name;
+  }
+  function makeTab(o){
+    o=o||{};
+    var t={id:++tabSeq, path:o.path||null, base:o.base||null,
+           builtin:(o.builtin===undefined?-1:o.builtin),
+           name:o.name||tabNameOf(o.path), text:o.text||'',
+           sel:{s:0,e:0}, scrollTop:0, saveText:'已载入', saveCls:'saved', dirty:false};
+    tabs.push(t);
+    return t;
+  }
+  function curTab(){
+    for(var i=0;i<tabs.length;i++) if(tabs[i].id===activeTabId) return tabs[i];
+    return null;
+  }
+  function findTabByPath(p){
+    if(!p) return null;
+    for(var i=0;i<tabs.length;i++) if(tabs[i].path===p) return tabs[i];
+    return null;
+  }
+  function isDirty(t){
+    if(!t) return false;
+    return t.id===activeTabId ? !!dirty : !!t.dirty;
+  }
+  function renderTabs(){
+    var html='<button class="outline-toggle" type="button" id="outlineToggle" '
+           + 'title="收起大纲" aria-label="收起大纲">‹</button>';
+    for(var i=0;i<tabs.length;i++){
+      var t=tabs[i];
+      html+='<div class="tab'+(t.id===activeTabId?' active':'')+'" data-id="'+t.id+'" role="tab" aria-selected="'+(t.id===activeTabId?'true':'false')+'" title="'+escapeHtml(t.path||t.name)+'">'
+          +'<span class="tab-name">'+escapeHtml(t.name)+'</span>'
+          +'<button class="tab-close" type="button" title="关闭标签" aria-label="关闭标签">×</button></div>';
+    }
+    tabbarEl.innerHTML=html;
+    var ob=document.getElementById('outlineToggle');
+    if(ob) ob.addEventListener('click',function(){
+      setOutlineCollapsed(!outlineCollapsed());
+    });
+    applyOutlineState();
+    var active=tabbarEl.querySelector('.tab.active');
+    if(active){
+      var r=active.getBoundingClientRect(), br=tabbarEl.getBoundingClientRect();
+      if(r.right>br.right) tabbarEl.scrollLeft+=r.right-br.right+4;
+      else if(r.left<br.left) tabbarEl.scrollLeft-=br.left-r.left+4;
+    }
+  }
+  /* 离开当前标签前落地内存态：草稿定时器可能已指向旧 currentFile，必须先收 */
+  function captureTab(){
+    var t=curTab(); if(!t) return;
+    if(liveEditing) liveCommit();
+    if(saveTimer){ clearTimeout(saveTimer); saveTimer=null; }
+    t.text=getText();
+    if(t.path){ try{ setDraft(t.path,t.text); }catch(e){} }
+    var s=getSel(); t.sel={s:s.s,e:s.e};
+    t.scrollTop=editor.scrollTop;
+    t.dirty=!!dirty;
+    var ss=document.getElementById('statSave');
+    t.saveText=ss.textContent; t.saveCls=ss.className;
+  }
+  function confirmLeave(t, what){
+    if(!isDirty(t)) return true;
+    return window.confirm('「'+t.name+'」有未保存的改动，确定'+what+'吗？');
+  }
+  function activateTab(t){
+    activeTabId=t.id;
+    currentFile=t.path; currentBase=t.base; currentBuiltin=t.builtin;
+    setText(t.text);
+    dirty=t.dirty;
+    var ss=document.getElementById('statSave');
+    ss.textContent=t.saveText; ss.className=t.saveCls;
+    updateFileIndicator(t.name);
+    updateSaveBtn();
+    render(); updateStats();
+    annotationsLoad(t.path);
+    setSel(t.sel.s,t.sel.e);
+    editor.scrollTop=t.scrollTop;
+    renderTabs();
+  }
+  /* 新标签首次载入：保留既有草稿恢复 / 批注 / 备份提示管线 */
+  function activateLoadedTab(t, txt, label){
+    activeTabId=t.id;
+    currentFile=t.path; currentBase=t.base; currentBuiltin=t.builtin;
+    applyDocWithDraft(t.path, txt, label||'已载入原文件');
+    t.text=getText(); t.sel={s:0,e:0}; t.scrollTop=0;
+    t.dirty=!!dirty;
+    var ss=document.getElementById('statSave');
+    t.saveText=ss.textContent; t.saveCls=ss.className;
+    updateFileIndicator(t.name);
+    updateSaveBtn();
+    if(typeof aiResetSession==='function') aiResetSession('已切换文档，开始新对话');
+    renderTabs();
+  }
+  function switchTab(id){
+    if(id===activeTabId) return;
+    var target=null;
+    for(var i=0;i<tabs.length;i++) if(tabs[i].id===id) target=tabs[i];
+    if(!target) return;
+    if(!confirmLeave(curTab(),'切换')) return;
+    captureTab();
+    if(typeof aiResetSession==='function') aiResetSession('已切换文档，开始新对话');
+    activateTab(target);
+  }
+  function openLoadedDoc(p, d, label, opts){
+    opts=opts||{};
+    var exist=findTabByPath(p);
+    if(exist){ switchTab(exist.id); return exist; }
+    if(!confirmLeave(curTab(),'打开新文档')) return null;
+    captureTab();
+    var t=makeTab({path:p, base:d.base||null, builtin:(opts.builtin===undefined?-1:opts.builtin),
+                   name:opts.name||tabNameOf(p)});
+    activateLoadedTab(t, d.txt, label);
+    return t;
+  }
+  function closeTab(id){
+    var t=null, idx=-1;
+    for(var i=0;i<tabs.length;i++) if(tabs[i].id===id){ t=tabs[i]; idx=i; break; }
+    if(!t) return;
+    if(!confirmLeave(t,'关闭')) return;
+    var wasActive=(id===activeTabId);
+    if(wasActive) captureTab();
+    tabs.splice(idx,1);
+    if(tabs.length===0) makeTab({name:'未命名.md'});   /* 可全关：留一篇空白未命名 */
+    if(wasActive) activateTab(tabs[Math.min(idx,tabs.length-1)]);
+    else renderTabs();
+  }
+  tabbarEl.addEventListener('click',function(e){
+    var tab=e.target.closest('.tab');
+    if(!tab) return;
+    var id=parseInt(tab.getAttribute('data-id'),10);
+    if(e.target.closest('.tab-close')) closeTab(id);
+    else switchTab(id);
+  });
   var hasFileParam=/[?&]file=/.test(location.search);
   if(!hasFileParam){
     /* 首启/直接打开：空白文档，不再自动载入内置《使用指南》
@@ -3570,6 +3809,7 @@ function parseMarkdown(src, fx){
   if(sf==='0')followOn=false;
   applyFollow();
   render();updateStats();
+  if(!hasFileParam){ activeTabId=makeTab({name:'未命名.md'}).id; renderTabs(); }
   probeTools();   /* 外部工具探测：决定 Word / PDF 按钮是否可用（缺失则置灰并给指引） */
   /* 字体就绪后折行可能变化：重建镜像测量表；窗口缩放同理（防抖） */
   if(document.fonts&&document.fonts.ready){
@@ -3602,14 +3842,11 @@ function parseMarkdown(src, fx){
   function loadFromUrl(){
     var m=location.search.match(/[?&]file=([^&]+)/);
     if(!m) return;
-    currentFile=decodeURIComponent(m[1]);
-    fetchDocInto(currentFile)
+    var p=decodeURIComponent(m[1]);
+    fetchDocInto(p)
       .then(function(d){
-        currentBase=d.base;
-        applyDocWithDraft(currentFile, d.txt, '已载入原文件');
-        addRecent(currentFile);
-        updateFileIndicator(currentFile);
-        if(typeof aiResetSession==='function') aiResetSession('已切换文档，开始新对话');
+        openLoadedDoc(p, d, '已载入原文件');
+        addRecent(p);
       })
       .catch(function(e){ showToast('读取文件失败：'+e.message); });
   }
@@ -4176,15 +4413,10 @@ function parseMarkdown(src, fx){
     }
   }
   function newDoc(){
-    currentFile = null; currentBuiltin = -1; currentBase = null;
-    setText('');
-    dirty = false;
-    annotationsLoad(null);
-    render();
-    updateFileIndicator('未命名.md');
-    /* 新建文档：无论上一个文档是哪个，会话都清空 */
-    if(typeof aiResetSession==='function') aiResetSession();
-    updateSaveBtn();
+    if(!confirmLeave(curTab(),'新建文档')) return;
+    captureTab();
+    var t=makeTab({name:uniqueUntitled(), builtin:-1});
+    activateLoadedTab(t, '', '未另存为');
     editor.focus();
   }
   document.getElementById('btnNew').addEventListener('click', newDoc);
@@ -4293,6 +4525,15 @@ function parseMarkdown(src, fx){
         document.getElementById('statSave').textContent = '已保存';
         document.getElementById('statSave').className = 'saved';
         dirty = false;
+        var t=curTab();
+        if(t){
+          if(t.path && t.path!==j.path) setDraft(t.path,undefined);
+          t.path=j.path; t.name=tabNameOf(j.path); t.base=currentBase;
+          t.dirty=false; t.text=getText();
+          var ss=document.getElementById('statSave');
+          t.saveText=ss.textContent; t.saveCls=ss.className;
+          renderTabs();
+        }
         updateSaveBtn();
       }).catch(function(e){ showToast('保存失败：'+e.message); });
   }
@@ -4597,33 +4838,31 @@ function parseMarkdown(src, fx){
      的 CoreWebView2 钩子（拦截 file:// 新窗口/导航），见 md_app.pyw。 */
   function openPath(p){
     return fetchDocInto(p).then(function(d){
-      applyDocWithDraft(p, d.txt, '已载入原文件');
-      currentFile=p;
-      currentBase=d.base;
+      openLoadedDoc(p, d, '已载入原文件');
       lastDir=p.replace(/[\\\/][^\\\/]*$/,'');
       try{localStorage.setItem('md-lastdir',lastDir);}catch(e){}
-      var base=p.split(/[\\\/]/).pop();
-      updateFileIndicator(base);
-      if(typeof aiResetSession==='function')aiResetSession('已切换文档，开始新对话');
-      updateSaveBtn();
-      addRecent(p, base);
-      showToast('已打开：'+base);
+      var name=tabNameOf(p);
+      addRecent(p, name);
+      showToast('已打开：'+name);
     });
   }
   window.mdwDropOpen=function(p){
     if(!p) return;
     openPath(String(p)).catch(function(e){ showToast('读取文件失败：'+e.message); });
   };
+  /* 双击 .md 的单实例转交：md_app 的消息窗口收到 WM_COPYDATA 后投递到服务
+     队列，本页轮询取走。窗口是否存在由启动器用原生窗口判断，不需要确认/超时。 */
+  setInterval(function(){
+    fetch('/api/take-open',{cache:'no-store'})
+      .then(function(r){return r.json();})
+      .then(function(j){ if(j&&j.path) window.mdwDropOpen(j.path); })
+      .catch(function(){});
+  }, 500);
   function loadFile(p){
-    currentBuiltin=-1;
     fetchDocInto(p)
       .then(function(d){
-        currentFile=p;
-        currentBase=d.base;
-        applyDocWithDraft(p, d.txt, '已载入');
+        openLoadedDoc(p, d, '已载入');
         addRecent(p);
-        updateFileIndicator(p);
-        if(typeof aiResetSession==='function') aiResetSession('已切换文档，开始新对话');
       })
       .catch(function(e){ showToast('读取文件失败：'+e.message); });
   }
@@ -4636,12 +4875,7 @@ function parseMarkdown(src, fx){
       .then(function(r){return r.json();})
       .then(function(j){
         if(!j||!j.ok){ showToast('载入内置文档失败：'+((j&&j.error)||'未知错误')); return; }
-        currentFile=j.path;          /* 实体文件路径：保存直接落盘，不弹窗 */
-        currentBase=null;            /* 内置文档是普通 .md，图片基址回归文件目录 */
-        currentBuiltin=idx;
-        applyDocWithDraft(j.path, j.content, '已保存');
-        updateFileIndicator(d.name);
-        updateSaveBtn();
+        openLoadedDoc(j.path, {txt:j.content, base:null}, '已保存', {name:d.name, builtin:idx});
         addRecent(j.path, d.name);
       })
       .catch(function(e){ showToast('载入内置文档失败：'+e.message); });

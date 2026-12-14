@@ -8,6 +8,8 @@
   写盘一律由页面走服务端路由——桥不落盘，SSOT 单一实现）
 用法：pythonw md_app.pyw [要打开的 .md 路径]
 """
+import ctypes
+from ctypes import wintypes
 import io
 import json
 import os
@@ -97,6 +99,130 @@ def ensure_service(start=True):
             return True
         time.sleep(0.05)
     return False
+
+
+# ── 单实例打开文件：隐藏 Win32 窗口接收 WM_COPYDATA ─────────────
+# 双击 .md 时 md_launch 找到这个窗口，把路径发过来；收到后调用页面
+# 的 mdwDropOpen 在当前窗口开新标签。窗口不存在（进程已退）则由启动器
+# 自己开新窗口——不需要 HTTP 队列、轮询或会话数猜测。
+MSG_WND_CLASS = "MDWrightOpenFileWnd1"
+WM_COPYDATA = 0x004A
+MD_COPY_OPEN = 0x4D44
+
+if ctypes.sizeof(ctypes.c_void_p) == 8:
+    _LRESULT, _WPARAM, _LPARAM = (ctypes.c_longlong, ctypes.c_ulonglong,
+                                  ctypes.c_longlong)
+else:
+    _LRESULT, _WPARAM, _LPARAM = ctypes.c_long, ctypes.c_uint, ctypes.c_int
+
+
+class COPYDATASTRUCT(ctypes.Structure):
+    _fields_ = [("dwData", _WPARAM), ("cbData", wintypes.DWORD),
+                ("lpData", ctypes.c_void_p)]
+
+
+class _WNDCLASSW(ctypes.Structure):
+    _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", ctypes.c_void_p),
+                ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int),
+                ("hInstance", wintypes.HINSTANCE), ("hIcon", wintypes.HICON),
+                ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HBRUSH),
+                ("lpszMenuName", wintypes.LPCWSTR),
+                ("lpszClassName", wintypes.LPCWSTR)]
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+
+class _MSG(ctypes.Structure):
+    _fields_ = [("hwnd", wintypes.HWND), ("message", wintypes.UINT),
+                ("wParam", _WPARAM), ("lParam", _LPARAM),
+                ("time", wintypes.DWORD), ("pt", _POINT)]
+
+
+_WNDPROC = ctypes.WINFUNCTYPE(_LRESULT, wintypes.HWND, wintypes.UINT,
+                              _WPARAM, _LPARAM)
+_msg_state = {}
+
+
+def start_message_window(win):
+    """独立线程建隐藏窗口并处理消息；返回 False 表示创建失败。"""
+    u, k = ctypes.windll.user32, ctypes.windll.kernel32
+    # 64 位下指针类返回值/参数必须显式声明，否则 HMODULE/HWND 被截成 int 后
+    # CreateWindowExW 报 OverflowError，窗口根本建不出来。
+    k.GetModuleHandleW.restype = wintypes.HINSTANCE
+    u.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, _WPARAM, _LPARAM]
+    u.DefWindowProcW.restype = _LRESULT
+    u.GetMessageW.argtypes = [ctypes.c_void_p, wintypes.HWND,
+                              wintypes.UINT, wintypes.UINT]
+    u.RegisterClassW.argtypes = [ctypes.c_void_p]
+    u.RegisterClassW.restype = wintypes.ATOM
+    u.CreateWindowExW.argtypes = [
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+    u.CreateWindowExW.restype = wintypes.HWND
+    u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    ready = threading.Event()
+
+    def proc(hwnd, msg, wp, lp):
+        if msg == WM_COPYDATA:
+            # 不在 WndProc 里调 pywebview.evaluate_js：它是同步 RPC，可能长时间
+            # 等不到 JS 回执，发送方 SendMessageTimeout 会超时。投递给本地服务，
+            # 页面轮询取走——不需要 WebView2 桥就绪。
+            try:
+                cds = ctypes.cast(lp, ctypes.POINTER(COPYDATASTRUCT)).contents
+                if cds.dwData == MD_COPY_OPEN and cds.lpData and cds.cbData:
+                    path = ctypes.string_at(cds.lpData, cds.cbData).decode(
+                        "utf-16-le", "replace").rstrip("\x00")
+                    if path:
+                        req = urllib.request.Request(
+                            "http://127.0.0.1:%d/api/queue-open" % PORT,
+                            data=json.dumps({"path": path}).encode("utf-8"),
+                            headers={"Content-Type": "application/json"})
+                        urllib.request.urlopen(req, timeout=0.5).read()
+                        log("queued via WM_COPYDATA: %s" % path)
+            except Exception as e:
+                log("WM_COPYDATA handler failed: %s" % e)
+            return 1
+        return u.DefWindowProcW(hwnd, msg, wp, lp)
+
+    def thread_main():
+        wndproc = _WNDPROC(proc)
+        _msg_state["wndproc"] = wndproc          # 防 GC
+        wc = _WNDCLASSW()
+        wc.lpfnWndProc = ctypes.cast(wndproc, ctypes.c_void_p)
+        wc.hInstance = k.GetModuleHandleW(None)
+        wc.lpszClassName = MSG_WND_CLASS
+        try:
+            if not u.RegisterClassW(ctypes.byref(wc)) and k.GetLastError() != 1410:
+                log("register message window class failed")
+                ready.set()
+                return
+            hwnd = u.CreateWindowExW(0, MSG_WND_CLASS, "MDWrightOpenFile", 0,
+                                     0, 0, 0, 0, None, None, wc.hInstance, None)
+            if not hwnd:
+                log("create message window failed")
+                ready.set()
+                return
+            _msg_state["hwnd"] = hwnd
+            u.ShowWindow(hwnd, 0)                # SW_HIDE：FindWindow 仍可找到
+            ready.set()
+            log("message window ready +%.2fs" % (time.time() - _T0))
+            msg = _MSG()
+            while True:
+                got = u.GetMessageW(ctypes.byref(msg), None, 0, 0)
+                if got <= 0:
+                    log("message window loop ended: got=%s" % got)
+                    break
+                u.TranslateMessage(ctypes.byref(msg))
+                u.DispatchMessageW(ctypes.byref(msg))
+        except Exception as e:
+            log("message window loop failed: %s" % e)
+            ready.set()
+
+    threading.Thread(target=thread_main, daemon=True).start()
+    return ready.wait(5)
 
 
 def _open_browser(target):
@@ -471,6 +597,7 @@ def main():
         log("window created +%.2fs" % (time.time() - _T0))
         api.window = win
         win._serializable = False  # 打断 js_api 序列化循环引用（api.window ↔ win.js_api），否则 get_functions 无限递归卡死
+        start_message_window(win)  # 同实例双击的文件从这里投递给服务队列
         win.events.closing += on_closing
         _enable_native_file_drop(win)
         ensure_default_settings()
