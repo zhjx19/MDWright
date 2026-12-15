@@ -437,6 +437,44 @@ def _drop_path_from_uri(uri):
         return ""
 
 
+_CLIP_HOOK = {"core": None, "handler": None}
+
+
+def _allow_clipboard_request(e):
+    """WebView2 默认对剪贴板读取弹权限确认；本机页面（本服务的 127.0.0.1 /
+    localhost）直接放行，别处来源交回默认流程。返回是否已放行。"""
+    try:
+        from Microsoft.Web.WebView2.Core import (CoreWebView2PermissionKind,
+                                                 CoreWebView2PermissionState)
+        if e.PermissionKind != CoreWebView2PermissionKind.ClipboardRead:
+            return False
+        uri = (e.Uri or "").lower()
+        local = ("http://127.0.0.1:%d" % PORT, "http://localhost:%d" % PORT)
+        if not any(uri == b or uri.startswith(b + "/") for b in local):
+            return False
+        e.State = CoreWebView2PermissionState.Allow
+        e.Handled = True
+        return True
+    except Exception as ex:
+        log("clipboard permission allow failed: %s" % ex)
+        return False
+
+
+def _allow_clipboard_read(core):
+    """挂上 PermissionRequested：页面「截图转文字」首次读剪贴板不再弹窗。"""
+    if core is None or _CLIP_HOOK["core"] is not None:
+        return
+    try:
+        def on_perm(sender, e):
+            _allow_clipboard_request(e)
+        core.PermissionRequested += on_perm
+        _CLIP_HOOK["core"] = core
+        _CLIP_HOOK["handler"] = on_perm      # 防 GC
+        log("clipboard permission auto-allow enabled")
+    except Exception as e:
+        log("clipboard permission hook failed: %s" % e)
+
+
 class _NoFileBrowser:
     """pywebview 的 external-link 代理：只拦 file://。
 
@@ -526,7 +564,9 @@ def _enable_native_file_drop(win):
             def work():
                 try:
                     view = getattr(form, "webview", None)
-                    install(view.CoreWebView2 if view is not None else None)
+                    core = view.CoreWebView2 if view is not None else None
+                    install(core)
+                    _allow_clipboard_read(core)
                 except Exception as e:
                     log("drop hook ui failed: %s" % e)
 

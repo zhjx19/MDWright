@@ -11,6 +11,21 @@
 
 ---
 
+## v3.9.3（2026-12-16）
+
+**本次改动：内嵌窗口首次读取剪贴板不再弹权限确认**
+
+**修复**
+
+- **截图转文字首次弹「想要查看你的剪贴板」**：内嵌窗口走 WebView2，页面用 `navigator.clipboard.read()` 取剪贴板图片，首次会被系统权限确认拦一次。现 `md_app.pyw` 在窗口 `loaded` 时挂 `PermissionRequested`：来源为本服务（`127.0.0.1` / `localhost` 的 18766 端口）且类型为 `ClipboardRead` 的请求直接置 `Allow` 并标记 `Handled`，其它来源与其它权限类型不动。外部浏览器模式仍由浏览器自行询问一次（网页侧无法绕过）。`MD_SERVER_VERSION 91 → 92`。
+
+**验证**
+
+- 新增 `_test_clipboard_allow.py`（4 项）：本机 127.0.0.1 放行、localhost 放行、外部来源不放行、其它权限类型不动。
+- 相关回归 `clipboard_allow / window_text_select / drop_open / drop_path / startup_perf` 5/5 PASS；构建冒烟通过，版本 3.9.3。
+
+---
+
 ## v3.9.2（2026-12-15）
 
 **本次改动：直接识别 ChatGPT 复制的双反斜杠公式定界符**
