@@ -226,6 +226,23 @@ def test_math_delims():
     check("公式：围栏内保持字面", "\\(x\\)" in txt, txt[:160])
 
 
+def test_math_delims_double_backslash():
+    """ChatGPT 网页复制口径：\\(..\\) / \\[..\\] 双反斜杠定界符也落成 KaTeX。"""
+    res = probe(r"""行内公式 \\(a^2+b^2\\) 结束。
+
+\\[
+\sum_{k=1}^{n} k
+\\]
+""")
+    html = res.get("html") or ""
+    check("公式(双反斜杠)：行内 KaTeX", res.get("mathInline") == 1,
+          "inline=%r" % (res.get("mathInline"),))
+    check("公式(双反斜杠)：行间 KaTeX", res.get("mathBlock") == 1,
+          "block=%r" % (res.get("mathBlock"),))
+    check("公式(双反斜杠)：定界符不残留",
+          "\\\\(a" not in html and "\\\\[" not in html, html[:160])
+
+
 if __name__ == "__main__":
     test_footnote()
     test_frontmatter()
@@ -233,5 +250,6 @@ if __name__ == "__main__":
     test_highlight()
     test_footnote_incremental()
     test_math_delims()
+    test_math_delims_double_backslash()
     print("\n%s" % ("ALL PASS" if not fails else "FAILED: %s" % fails))
     sys.exit(1 if fails else 0)

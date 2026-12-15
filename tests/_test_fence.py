@@ -99,8 +99,15 @@ ck('multi-line \\[..\\] extracted', mathStore.length===1
 m = extractMath('```\n\\(x\\)\n\\[y\\]\n```');
 ck('paren math kept in fence', !contains(m) && mathStore.length===0,
    JSON.stringify(mathStore));
-m = extractMath('字面 \\\\(a\\\\) 不是公式');
-ck('escaped \\\\( not math', !contains(m) && mathStore.length===0,
+/* ChatGPT 网页复制：双反斜杠定界符也归一成 $ / $$ */
+m = extractMath('行内 \\\\(a+b\\\\) 与 \\\\(c\\\\)');
+ck('double-backslash \\(..\\) extracted', mathStore.length===2
+   && mathStore[0]==='$a+b$' && mathStore[1]==='$c$', JSON.stringify(mathStore));
+m = extractMath('\\\\[\\sum_{k=1}^{n} k\\\\]');
+ck('double-backslash \\[..\\] extracted', mathStore.length===1
+   && mathStore[0]==='$$\\sum_{k=1}^{n} k$$', JSON.stringify(mathStore));
+m = extractMath('三反斜杠 \\\\\\\\(a\\\\\\\\) 不是公式');
+ck('triple-backslash not math', !contains(m) && mathStore.length===0,
    JSON.stringify(mathStore));
 m = extractMath('空组 \\(\\) 不吞');
 ck('empty \\(\\) not math', !contains(m) && mathStore.length===0,
