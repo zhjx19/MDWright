@@ -11,6 +11,21 @@
 
 ---
 
+## v3.9.1（2026-12-15）
+
+**本次改动：精简随包图片解码，移除未使用的 AVIF 插件**
+
+**变更**
+
+- **随包 Pillow 精简**：删除 `PIL/AvifImagePlugin.py`、`_avif.pyi`、`_avif.cp311-win_amd64.pyd`（解压后约 7.6 MB）。编辑器只接收 PNG / JPEG / GIF / WebP，文档与导出链路没有 AVIF 入口；Pillow 初始化对缺失插件按 ImportError 跳过，不影响其它格式。`MD_SERVER_VERSION 89 → 90`。
+
+**验证**
+
+- `PIL.features.check('avif')` 为 False；PNG / JPEG / WEBP / GIF 保存与读取正常。
+- `img_layout / img_layout_export / img_layout_ui / img_width / paged_e2e / dist_verify / routes` 7/7 PASS；构建冒烟通过，随包文件 582 → 579。
+
+---
+
 ## v3.9.0（2026-12-14）
 
 **本次改动：大纲在全部视图定位；文档改为多标签；已有窗口时双击 md 直接开标签**
