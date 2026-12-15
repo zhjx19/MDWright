@@ -22,7 +22,8 @@
 **验证**
 
 - 新增 `_test_clipboard_allow.py`（4 项）：本机 127.0.0.1 放行、localhost 放行、外部来源不放行、其它权限类型不动。
-- 相关回归 `clipboard_allow / window_text_select / drop_open / drop_path / startup_perf` 5/5 PASS；构建冒烟通过，版本 3.9.3。
+- 相关回归 `clipboard_allow / window_text_select / drop_open / drop_path / startup_perf` 5/5 PASS。
+- 全套 84 例：PASS 72 / SKIP 7 / FAIL 5（`_test_routes` 单跑通过；其余 4 项为环境项：菜单用例连接重置、RAG 服务未连、R 中文输出编码、注册表 `reg.exe` 被沙箱拦截）；构建冒烟通过，版本 3.9.3。
 
 ---
 
