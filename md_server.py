@@ -73,10 +73,10 @@ except Exception as _e:
 PORT = int(os.environ.get("MD_PORT") or 18766)
 HERE = os.path.dirname(os.path.abspath(__file__))
 EDITOR_HTML = os.path.join(HERE, "mdwright.html")
-MD_SERVER_VERSION = 92  # 每次服务端路由/能力变更时 +1；md_launch 依此自愈换代
+MD_SERVER_VERSION = 93  # 每次服务端路由/能力变更时 +1；md_launch 依此自愈换代
 # 应用版本号（「关于」窗口显示）：单一来源在这里，/api/version 带出 app 字段。
 # 发版时必须与 CHANGELOG 首段、MD_SERVER_VERSION 同步（见 AGENTS.md「发布必改三处」）。
-APP_VERSION = "3.9.3"
+APP_VERSION = "3.9.4"
 SETTINGS_PATH = os.path.join(HERE, "runtime", "settings.json")
 
 # .smd 自包含文档格式（v1.2.0）；导入失败落错误日志，相关路由返回明确错误而非静默
@@ -141,6 +141,30 @@ def _save_json(path, data):
     with io.open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
+
+
+def _auto_adopt_local_python():
+    """首次启动自动采纳本机 Python：settings 里**没有** python_path 键才探测；
+    显式保存过空值（键存在）表示用户选内置，不再覆盖。找不到返回空串。"""
+    import md_tools
+    settings = _load_json(SETTINGS_PATH, {})
+    if not isinstance(settings, dict):
+        settings = {}
+    tools = settings.get("tools")
+    if not isinstance(tools, dict):
+        tools = {}
+    if "python_path" in tools:
+        return ""
+    found = md_tools.find_local_python()
+    if not found:
+        return ""
+    tools["python_path"] = found
+    settings["tools"] = tools
+    try:
+        _save_json(SETTINGS_PATH, settings)
+    except Exception:
+        return ""
+    return found
 
 
 def _annotations_path(doc_path):
@@ -3300,6 +3324,10 @@ def _auto_stop_enabled():
 
 
 def main():
+    try:
+        _auto_adopt_local_python()
+    except Exception:
+        pass
     if _smd is not None:
         try:
             _smd.clear_tmp()   # 启动清掉上次会话的 .smd 解包缓存（数据以 .smd 为准）

@@ -11,6 +11,22 @@
 
 ---
 
+## v3.9.4（2026-12-16）
+
+**本次改动：首次启动自动采纳本机 Python，不再每次手动配置**
+
+**新增**
+
+- **本机 Python 自动探测**：首次启动时，若设置里没有 `python_path` 键，就自动查找本机解释器并写入配置、立即用于 Python 代码块。顺序为 PATH 优先（跳过 Microsoft Store 别名），再看常见安装目录与盘符根下的 `<项目>\.venv\Scripts\python.exe`（如 `D:\py_base_env\.venv\Scripts\python.exe`）；只认能通过 `--version` 验证的解释器。随包内置目录不算本机 Python。探测不到则继续用随包内置 3.11.9，设置页提示可手动填路径。显式保存过空值表示坚持内置，不再自动覆盖；已配置的路径也不被改动。`MD_SERVER_VERSION 92 → 93`。
+
+**验证**
+
+- 新增 `_test_python_autodetect.py`（13 项）：PATH 优先、Store 别名跳过、常见安装目录回落、随包目录排除、盘符根 venv 探测、首次写入与显式空值不覆盖。
+- 相关回归 `python_autodetect / tools / run_py / run_outputs` 4 PASS / 1 SKIP；版本一致性 `_test_about.py` PASS。
+- 全套 85 例：PASS 68 / SKIP 7 / FAIL 10。额外 FAIL 均由本机已安装 MDWright 占用 18766 端口且自动重启服务造成（含 `keepalive / routes / dist_verify` 等），另有 4 项为既有环境基线（菜单连接重置、RAG 未连、R 中文输出编码、`reg.exe` 被安全策略拦截）；上述端口项在服务清空后单跑通过或不属本次改动范围。
+
+---
+
 ## v3.9.3（2026-12-16）
 
 **本次改动：内嵌窗口首次读取剪贴板不再弹权限确认**

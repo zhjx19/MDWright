@@ -145,6 +145,87 @@ def find_python(configured=""):
     return None
 
 
+def find_local_python():
+    """自动探测本机 Python：PATH 优先，再常见安装目录；只返回能跑 ``--version``
+    的真解释器。Store 别名（WindowsApps）与随包内置目录不算——前者是商店跳转，
+    后者会被写进配置后让安装版绑死到开发机路径。
+    """
+    cands = []
+    for name in ("python.exe", "python", "python3.exe", "python3"):
+        w = _which(name)
+        if w:
+            cands.append(w)
+
+    # 常见 venv 布局：环境变量 VIRTUAL_ENV，或盘符根下 <项目>\.venv\Scripts\python.exe
+    # （用户实测路径 D:\py_base_env\.venv\Scripts\python.exe 就属于后者）。
+    venv = (os.environ.get("VIRTUAL_ENV") or "").strip()
+    if venv:
+        cands.append(os.path.join(venv, "Scripts", "python.exe"))
+    skip_dirs = {"windows", "program files", "program files (x86)", "programdata",
+                 "$recycle.bin", "system volume information"}
+    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        root = letter + ":" + os.sep
+        if not os.path.isdir(root):
+            continue
+        try:
+            names = os.listdir(root)
+        except OSError:
+            continue
+        for n in names:
+            if n.lower() in skip_dirs:
+                continue
+            base = os.path.join(root, n)
+            cands.append(os.path.join(base, ".venv", "Scripts", "python.exe"))
+            cands.append(os.path.join(base, "venv", "Scripts", "python.exe"))
+            cands.append(os.path.join(base, "Scripts", "python.exe"))
+
+    home = os.path.expanduser("~")
+    lad = os.environ.get("LOCALAPPDATA", "")
+    pd = os.environ.get("ProgramData", r"C:\ProgramData")
+    drive = os.environ.get("SystemDrive", "C:")
+    bases = []
+    if lad:
+        bases.append(os.path.join(lad, "Programs", "Python"))
+        bases.append(os.path.join(lad, "Programs", "Python", "Python3"))
+    for env in ("ProgramFiles", "ProgramFiles(x86)"):
+        b = os.environ.get(env)
+        if b:
+            bases.append(os.path.join(b, "Python"))
+            bases.append(b)
+    bases += [os.path.join(home, x) for x in
+              ("Anaconda3", "Miniconda3", os.path.join("AppData", "Local", "Continuum", "Anaconda3"))]
+    bases += [os.path.join(pd, x) for x in ("Anaconda3", "Miniconda3")]
+    bases.append(drive + os.sep)
+
+    for base in bases:
+        if not os.path.isdir(base):
+            continue
+        try:
+            names = sorted((n for n in os.listdir(base)
+                            if n.lower().startswith("python3")), reverse=True)
+        except OSError:
+            names = []
+        for n in names:
+            cands.append(os.path.join(base, n, "python.exe"))
+        cands.append(os.path.join(base, "python.exe"))
+
+    bundled = os.path.normcase(os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "python"))
+    seen = set()
+    for p in cands:
+        if not p:
+            continue
+        np = os.path.normcase(os.path.abspath(p))
+        if np in seen or np.startswith(bundled + os.sep):
+            continue
+        seen.add(np)
+        if "windowsapps" in np or not os.path.isfile(np):
+            continue
+        if version_of(np).startswith("Python "):
+            return np
+    return None
+
+
 def _entry(path, want_version=True):
     """want_version=False 用于 GUI 程序（浏览器）：它不认 --version，
     真去跑一次会**弹出窗口并卡约 8 秒**——只读探测绝不能有这种副作用。"""

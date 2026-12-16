@@ -779,7 +779,7 @@
         <div class="ts-row"><label>Python（Python 代码块）</label><input class="set-tool-inp" id="setPathPy" placeholder="留空=用随包内置运行时"><span class="set-tool-val" id="setToolPy">检测中…</span></div>
         <div class="ts-row"><label>quarto（暂时不用）</label><input class="set-tool-inp" id="setPathQuarto" placeholder="留空=自动探测"><span class="set-tool-val" id="setToolQuarto">检测中…</span></div>
         <div class="ts-row"><label></label><button class="sv-mini" id="setToolsSave">保存路径</button><button class="sv-mini" id="setToolsRefresh">重新检测</button></div>
-        <p class="set-note">自动探测顺序：设置里的路径 → PATH → 常见安装目录（含 Quarto / RStudio 自带的 pandoc、注册表登记的 R）。填错会自动回落到自动探测，不会把功能锁死。<br>Python 是唯一例外：<b>留空就用随包内置运行时（3.11.9，只有标准库）</b>，填了本机解释器路径才走本地（可用 pandas 等第三方包，输出块会标明是谁跑的）。</p>
+        <p class="set-note">自动探测顺序：设置里的路径 → PATH → 常见安装目录（含 Quarto / RStudio 自带的 pandoc、注册表登记的 R）。填错会自动回落到自动探测，不会把功能锁死。<br>Python 首次会自动探测本机解释器（PATH 优先，找不到常见安装目录），探到即写进配置并使用；<b>没探到才用随包内置运行时（3.11.9，只有标准库）</b>，也可以在上面手动填路径。显式保存空值表示坚持用内置，不会再自动覆盖。</p>
       </section>
     </div>
     <div class="ts-foot"><button id="tsApply">应用</button></div>
@@ -4163,7 +4163,7 @@ function parseMarkdown(src, fx){
               el.title=v.path||'';
             }else{
               el.textContent=(TOOL_ROWS[k][1]==='python')
-                ? '未指定（用随包内置）' : '未检测到';
+                ? '未检测到本机 Python（用随包内置，可手动填路径）' : '未检测到';
               el.className='set-tool-val'+(TOOL_ROWS[k][1]==='python'?'':' miss');
               el.title='';
             }
