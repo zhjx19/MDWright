@@ -163,6 +163,7 @@ PROBE_EDIT = r"""
   out.mathIn=!!document.getElementById('btnInsMathIn');
   out.mathBlock=!!document.getElementById('btnInsMathBlock');
   out.insImage=!!document.getElementById('btnInsImage');
+  out.insMermaid=!!document.getElementById('btnInsMermaid');
   var items=[].slice.call(document.getElementById('fmtBtns').children)
       .filter(function(el){ return el.classList.contains('menu-item'); });
   out.order=items.map(function(b){ return b.textContent.trim(); });
@@ -179,6 +180,13 @@ PROBE_EDIT = r"""
   ed.textContent='abc'; selectAll();
   document.getElementById('btnInsCode').click();
   out.afterCode=ed.textContent;
+  ed.textContent='abc'; selectAll();
+  document.getElementById('btnInsMermaid').click();
+  out.afterMermaid=ed.textContent;
+  ed.textContent='abc'; selectAll();
+  var ctxMermaid=[].slice.call(document.querySelectorAll('#ctxMenu [data-ctx="insMermaid"]'))[0];
+  if(ctxMermaid) ctxMermaid.click();
+  out.afterCtxMermaid=ed.textContent;
   ed.textContent='正文'; selectAll();
   document.getElementById('btnInsFootnote').click();
   out.afterFoot=ed.textContent;
@@ -230,7 +238,7 @@ def main():
           (r.get("flatBtns") or 0) == 2 and (r.get("rightBtns") or []) == ["⟳ 会话", "设置"],
           str(r.get("rightBtns")))
     check("编辑菜单有 12 个格式项", r.get("fmtCount") == 12, str(r.get("fmtCount")))
-    check("编辑菜单共 18 项（含插入类）", r.get("fmtTotal") == 18, str(r.get("fmtTotal")))
+    check("编辑菜单共 19 项（含插入类）", r.get("fmtTotal") == 19, str(r.get("fmtTotal")))
     check("点击菜单标签展开", r.get("openAfterClick") == "true" and r.get("popVisible") is True,
           "expanded=%r visible=%r" % (r.get("openAfterClick"), r.get("popVisible")))
     check("加粗项包裹选中文字", r.get("afterBold") == "**abc**", str(r.get("afterBold")))
@@ -279,17 +287,22 @@ def main():
     check("编辑菜单不再含行内公式", re_.get("mathIn") is False, str(re_))
     check("编辑菜单含行间公式", re_.get("mathBlock") is True, str(re_))
     check("编辑菜单含图片", re_.get("insImage") is True, str(re_))
+    check("编辑菜单含 Mermaid", re_.get("insMermaid") is True, str(re_))
     order = re_.get("order") or []
     check("菜单首两项是查找/替换", order[:2] == ["查找", "替换"], str(order))
     if "表格" in order and "图片" in order:
         check("图片紧跟表格", order.index("图片") == order.index("表格") + 1, str(order))
     else:
         check("图片紧跟表格", False, str(order))
+    if "图片" in order and "Mermaid" in order:
+        check("Mermaid 紧跟图片", order.index("Mermaid") == order.index("图片") + 1, str(order))
+    else:
+        check("Mermaid 紧跟图片", False, str(order))
     check("菜单不再出现行内公式/运行选中代码",
           "插入行内公式" not in order and "运行选中代码" not in order, str(order))
     check("行内公式仍可从右键菜单写入 $…$", (re_.get("afterMathIn") or "") == "$E$",
           repr(re_.get("afterMathIn")))
-    check("编辑菜单共 18 项", len(order) == 18, str(len(order)))
+    check("编辑菜单共 19 项", len(order) == 19, str(len(order)))
     check("行间公式写入 $$ 块",
           "$$\n" in (re_.get("afterMathBlock") or "")
           and (re_.get("afterMathBlock") or "").count("$$") >= 2,
@@ -304,6 +317,27 @@ def main():
           str(re_.get("afterFoot")))
     check("代码块默认语言默认为 R",
           "```r" in (re_.get("afterCode") or ""), str(re_.get("afterCode")))
+    check("编辑菜单插入 Mermaid 围栏",
+          "```mermaid\n\n```" in (re_.get("afterMermaid") or ""),
+          repr(re_.get("afterMermaid")))
+    check("右键插入 Mermaid 围栏",
+          "```mermaid\n\n```" in (re_.get("afterCtxMermaid") or ""),
+          repr(re_.get("afterCtxMermaid")))
+    ctx_ins = run_expr(r"""
+(function(){
+  return [].slice.call(document.querySelectorAll('#ctxMenu [data-ctx]')).map(function(b){
+    return {k:b.getAttribute('data-ctx'), t:b.textContent.trim()};
+  });
+})()
+""")
+    keys = [x.get("k") for x in ctx_ins]
+    check("右键插入子菜单含 Mermaid",
+          "insMermaid" in keys, str(keys))
+    if "insMermaid" in keys and "insImage" in keys:
+        check("右键 Mermaid 紧跟图片",
+              keys.index("insMermaid") == keys.index("insImage") + 1, str(keys))
+    else:
+        check("右键 Mermaid 紧跟图片", False, str(keys))
 
     # ---- Word 导出：先选路径再导出 ----
     tmp = tempfile.mkdtemp(prefix="mdmenu-")

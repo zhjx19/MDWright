@@ -122,6 +122,20 @@ ck('parseMarkdown keeps $ in r block', html.indexOf('mtcars$wt')>=0, html.slice(
 ck('parseMarkdown marks data-lang=r', html.indexOf('data-lang="r"')>=0, html.slice(0,200));
 ck('parseMarkdown no math span', html.indexOf('md-math')<0, html.slice(0,200));
 
+/* 未闭合的图表围栏：边打字边喂给渲染器会每敲一次回车弹一次 Syntax error。
+   未闭合按普通代码块走；闭合后才产出 .diagram 交给 mountDiagrams。 */
+const fx0 = {nums:{},order:[],defs:{}};
+['mermaid','dot','wavedrom','vega'].forEach(function(lang){
+  const half = parseMarkdown('```'+lang+'\ngraph TD\nA-->B', fx0);
+  ck('unclosed '+lang+' is not a diagram', half.indexOf('class="diagram"')<0, half.slice(0,200));
+  ck('unclosed '+lang+' kept as code', half.indexOf('lang-'+lang)>=0, half.slice(0,200));
+  const full = parseMarkdown('```'+lang+'\ngraph TD\nA-->B\n```', fx0);
+  ck('closed '+lang+' is a diagram', full.indexOf('class="diagram"')>=0, full.slice(0,200));
+});
+/* 已闭合但源码真有语法错：仍照常交给渲染器报错，不能被上面规则吞掉 */
+const bad = parseMarkdown('```mermaid\nthis is not mermaid\n```', fx0);
+ck('closed bad mermaid still rendered', bad.indexOf('data-diagram="mermaid"')>=0, bad.slice(0,200));
+
 console.log('JS-FAILS='+fails);
 """
 

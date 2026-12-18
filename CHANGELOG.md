@@ -11,6 +11,33 @@
 
 ---
 
+## v3.9.5（2026-12-18）
+
+**本次改动：Mermaid 输入不再反复弹语法错；编辑 / 右键菜单可直接插入 Mermaid 代码块**
+
+**修复**
+
+- **未闭合图表围栏边写边报错**：输入 ` ```mermaid ` 回车或闭合空围栏后，页面底部反复弹出 `Syntax error in text mermaid version 10.9.3`。根因是 `parseMarkdown()` 在围栏未闭合时也生成图表容器，每次输入都把半截源码交给渲染器；现加 `fenceClosed` 判定，未闭合按普通代码块渲染，闭合后才交给图表引擎，闭合但源码确有错仍照常报错。
+- **编辑图源时错误延后到光标离开**：给 `.diagram` 标记源行范围；光标仍在图内时 `diagramErr()` 压下红字并显示「图表源码编辑中…」，`selectionchange` 检测离开后统一重渲，错误只提示一次。
+- **页面底部堆积 mermaid 错误图**：mermaid 10.9.3 `render()` 失败时把含错误图的临时 `div#d<id>` 留在 `document.body`；`mountDiagrams()` 现记录渲染 id，成功与失败都 `cleanTmp()` 移除，避免每次输入多叠一张。
+
+**新增**
+
+- **插入 Mermaid 代码块**：编辑下拉菜单与右键「插入」子菜单均在「图片」下方增加「Mermaid」，点击后在光标处插入空的 `mermaid` 围栏代码块，光标落在块内空行，选中内容时替换选区；与「代码块」共用 `insertFencedBlock()`。
+
+**文档**
+
+- `README.md` 同步 Python 首次启动自动探测本机解释器的行为（显式留空仍用随包内置），并补充 Mermaid 插入入口。
+
+**验证**
+
+- 新增 `tests/_test_diagram_caret_ui.py`（9 项）：空围栏内不弹错、连续输入不追加、光标离开后只错一次、合法图源正常出图、body 不残留错误图。
+- `_test_fence.py` 新增未闭合图表围栏判定（36 pass）；`_test_menu_ui.py`、`_test_ctx_submenu.py`、`_test_img_width.py`、`_test_diagram_docx.py`、`_test_diagram_export_ui.py` 全 PASS。
+- 全套 86 例：PASS 78 / SKIP 5 / FAIL 3。`_test_routes.py` 因 18766 被本机已装实例占用失败，清空端口后单跑 ALL PASS；`_test_rag.py` 单跑 PASS；`_test_rag_e2e.py` 因本机无 `rag-assistant` 失败（环境项）。
+- `MD_SERVER_VERSION 93 → 94`。
+
+---
+
 ## v3.9.4（2026-12-16）
 
 **本次改动：首次启动自动采纳本机 Python，不再每次手动配置**

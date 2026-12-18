@@ -1391,10 +1391,13 @@ function parseMarkdown(src, fx){
       var lang=fl.lang, fW=fl.width;
       i++;
       var code='';
+      /* 未闭合围栏不进图表渲染：边打字边解析会把半截源码喂给 mermaid，
+         每敲一次回车就弹一次 Syntax error；等闭合围栏出现再渲染。 */
+      var fenceClosed=false;
       while(i<lines.length && !/^```/.test(lines[i])){code+=lines[i]+'\n';i++;}
-      i++;
+      if(i<lines.length){fenceClosed=true;i++;}
       code=code.replace(/\n$/,'');
-      if(lang==='mermaid'||lang==='dot'||lang==='graphviz'||lang==='viz'||lang==='wavedrom'||lang==='wavejson'||lang==='vega'||lang==='vega-lite'||lang==='vegalite'){
+      if(fenceClosed&&(lang==='mermaid'||lang==='dot'||lang==='graphviz'||lang==='viz'||lang==='wavedrom'||lang==='wavejson'||lang==='vega'||lang==='vega-lite'||lang==='vegalite')){
         /* 图容器：源码存 data-code（URI 编码），mountDiagrams 懒加载渲染。
            mermaid→mermaid；dot/graphviz/viz→Graphviz (viz-js WASM)；
            wavedrom/wavejson→WaveDrom 波形图（严格 JSON）；vega/vega-lite/vegalite→Vega-Lite（严格 JSON） */
@@ -2126,8 +2129,64 @@ function parseMarkdown(src, fx){
       }catch(e){ st.loading=false; diagramFailAll(kind); }
     },function(){ st.loading=false; diagramFailAll(kind); });
   }
+  /* 光标所在的源行：编辑区只有文本节点 + 零文本批注 span，getSel().s 是可靠的源文偏移。
+     每个 .diagram 在渲染时打了 data-line-start/end，按行判定比按块更贴近「离开图表」。 */
+  function caretLine(){
+    var sel=window.getSelection();
+    if(!sel||!sel.rangeCount)return -1;
+    var r=sel.getRangeAt(0);
+    if(r.startContainer!==editor&&!editor.contains(r.startContainer))return -1;
+    var before=getText().slice(0,getSel().s);
+    return (before.match(/\n/g)||[]).length;
+  }
+  function caretInDiagram(el){
+    var line=caretLine();
+    if(line<0)return false;
+    var s=el.getAttribute('data-line-start'), e=el.getAttribute('data-line-end');
+    if(s!==null&&e!==null)return line>=Number(s)&&line<=Number(e);
+    var ps=preview.querySelectorAll('.pblk');
+    for(var i=0;i<ps.length;i++){ if(ps[i].contains(el))return true; }
+    return false;
+  }
+  /* 块内按围栏顺序把每个图表的起止源行打标（含开闭 ``` 两行）。 */
+  function markDiagramLines(div, blockText, startLine){
+    var ds=div.querySelectorAll('.diagram');
+    if(!ds.length)return;
+    var lines=String(blockText||'').split('\n'), li=0;
+    for(var d=0;d<ds.length;d++){
+      while(li<lines.length&&!/^```/.test(lines[li]))li++;
+      var s=li;
+      if(li<lines.length)li++;
+      while(li<lines.length&&!/^```/.test(lines[li]))li++;
+      var e=li;
+      if(li<lines.length)li++;
+      ds[d].setAttribute('data-line-start',String(startLine+s));
+      ds[d].setAttribute('data-line-end',String(startLine+e));
+    }
+  }
   function diagramErr(el,src,e){
+    /* 光标还在这个图表里改源码：先不弹红字，等光标离开再统一重试并显示错误。
+       去掉 data-done 是为了离开后能重渲；留 data-caret-pending 供扫描。 */
+    if(caretInDiagram(el)){
+      el.setAttribute('data-caret-pending','1');
+      el.removeAttribute('data-done');
+      el.innerHTML='<div class="diagram-pending">图表源码编辑中…</div>';
+      return;
+    }
+    el.removeAttribute('data-caret-pending');
     el.innerHTML='<pre class="diagram-err">'+escapeHtml(src)+'\n\n'+escapeHtml(String((e&&e.message)||e||'渲染失败'))+'</pre>';
+  }
+  function flushCaretPendingDiagrams(){
+    var pend=preview.querySelectorAll('.diagram[data-caret-pending]');
+    if(!pend.length)return;
+    for(var i=0;i<pend.length;i++){
+      var el=pend[i];
+      if(caretInDiagram(el))continue;   /* 还在同一张图里写，继续忍着 */
+      el.removeAttribute('data-caret-pending');
+      el.removeAttribute('data-done');
+      el.innerHTML='<div class="diagram-pending">图表渲染中…</div>';
+    }
+    mountDiagrams(preview);
   }
   function diagramFailAll(kind){
     var pend=preview.querySelectorAll('.diagram[data-diagram="'+kind+'"]:not([data-done]) .diagram-pending');
@@ -2148,10 +2207,16 @@ function parseMarkdown(src, fx){
           if(el.getAttribute('data-done'))return;
           el.setAttribute('data-done','1');
           var src=decodeURIComponent(el.getAttribute('data-code')||'');
-          mermaid.render('mmd-'+(++diagramSeq), src).then(function(res){
+          var rid='mmd-'+(++diagramSeq);
+          /* mermaid.render 失败时会把带着「Syntax error in text」错误图的
+             div#d<id> 留在 document.body（成功路径才 remove，异常路径提前 throw）。
+             不清理的话每次重渲都会在页面底部多叠一个错误图，故成功/失败都收尾。 */
+          var cleanTmp=function(){ var t=document.getElementById('d'+rid); if(t&&t.parentNode)t.parentNode.removeChild(t); };
+          mermaid.render(rid, src).then(function(res){
+            cleanTmp();
             el.innerHTML=res.svg;
             el.classList.add('diagram-ok');
-          }).catch(function(e){ diagramErr(el,src,e); });
+          }).catch(function(e){ cleanTmp(); diagramErr(el,src,e); });
         })(mm[i]);
       }
     });
@@ -2297,6 +2362,7 @@ function parseMarkdown(src, fx){
       div.setAttribute('data-src-line', String(q.startLines[bi]||0));
       div.innerHTML=parseMarkdown(q.blocks[bi], q.fx);
       restoreMath(div); fixLocalImages(div);
+      markDiagramLines(div, q.blocks[bi], q.startLines[bi]);
       mountDiagrams(div);
       highlightCode(div);
       mountRunners(div);
@@ -2423,6 +2489,10 @@ function parseMarkdown(src, fx){
     renderTimer=setTimeout(function(){render();updateStats();},delay);
   }
   editor.addEventListener('input',function(){scheduleRender();scheduleSave();});
+  /* 光标离开正在编辑的图表块：把刚才压下的语法错补渲染出来（只错一次，不跟着每次敲击弹）。 */
+  document.addEventListener('selectionchange',function(){
+    if(preview.querySelector('.diagram[data-caret-pending]'))flushCaretPendingDiagrams();
+  });
 
   /* 分屏联动（单向）：编辑区滚动 → 预览跟随；预览滚动不回牵编辑区。
      硬锚 + 锚间百分比：镜像测量层逐行量出每行在编辑器里的真实像素位置（软折行
@@ -2641,6 +2711,7 @@ function parseMarkdown(src, fx){
       fmtBtns.appendChild(b);
     }
     mk('btnInsImage','图片');
+    mk('btnInsMermaid','Mermaid');
     var sp=document.createElement('div'); sp.className='menu-sep'; fmtBtns.appendChild(sp);
     mk('btnInsMathBlock','行间公式');
     mk('btnInsCode','代码块');
@@ -2681,6 +2752,7 @@ function parseMarkdown(src, fx){
       {t:'行内公式',k:'math:in'},
       {t:'行间公式',k:'math:block'},
       {t:'图片',k:'insImage'},
+      {t:'Mermaid',k:'insMermaid'},
       {t:'代码块',k:'insCode'},
       {t:'脚注',k:'insFootnote'}]},
     {sep:1},
@@ -2765,6 +2837,7 @@ function parseMarkdown(src, fx){
     }
     if(kind==='insCode'){ insertBlockCode(); return; }
     if(kind==='insImage'){ insertImage(); return; }
+    if(kind==='insMermaid'){ insertMermaid(); return; }
     if(kind==='insFootnote'){ insertFootnote(); return; }
     if(kind==='runSel'){ runSelection(); return; }
     if(kind==='pasteText'){ imageToMarkdown(); return; }
@@ -2816,8 +2889,7 @@ function parseMarkdown(src, fx){
   });
   document.addEventListener('keydown',function(e){ if(e.key==='Escape') hideCtxMenu(); });
 
-  function insertBlockCode(){
-    var lang=codeLang==='python'?'python':'r';
+  function insertFencedBlock(lang){
     var ins='\n```'+lang+'\n\n```\n';
     var r=getSel(), val=getText();
     setText(val.substring(0,r.s)+ins+val.substring(r.e));
@@ -2825,6 +2897,10 @@ function parseMarkdown(src, fx){
     setSel(pos,pos);
     editor.focus(); scheduleRender(); scheduleSave();
   }
+  function insertBlockCode(){
+    insertFencedBlock(codeLang==='python'?'python':'r');
+  }
+  function insertMermaid(){ insertFencedBlock('mermaid'); }
   /* 公式：行内 $...$ / 行间 $$...$$。有选中就把选中内容包进去，没有就留占位符 */
   function insertFormula(block){
     var r=getSel(), val=getText(), sel=val.substring(r.s,r.e);
@@ -2895,6 +2971,7 @@ function parseMarkdown(src, fx){
   document.getElementById('btnInsFootnote').addEventListener('click',insertFootnote);
   document.getElementById('btnInsMathBlock').addEventListener('click',function(){ insertFormula(true); });
   document.getElementById('btnInsImage').addEventListener('click',insertImage);
+  document.getElementById('btnInsMermaid').addEventListener('click',insertMermaid);
   function applyFormat(d){
     var selR=getSel();
     var s=selR.s,e=selR.e;
