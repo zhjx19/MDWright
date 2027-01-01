@@ -73,10 +73,10 @@ except Exception as _e:
 PORT = int(os.environ.get("MD_PORT") or 18766)
 HERE = os.path.dirname(os.path.abspath(__file__))
 EDITOR_HTML = os.path.join(HERE, "mdwright.html")
-MD_SERVER_VERSION = 94  # 每次服务端路由/能力变更时 +1；md_launch 依此自愈换代
+MD_SERVER_VERSION = 97  # 每次服务端路由/能力变更时 +1；md_launch 依此自愈换代
 # 应用版本号（「关于」窗口显示）：单一来源在这里，/api/version 带出 app 字段。
 # 发版时必须与 CHANGELOG 首段、MD_SERVER_VERSION 同步（见 AGENTS.md「发布必改三处」）。
-APP_VERSION = "3.9.5"
+APP_VERSION = "3.9.6"
 SETTINGS_PATH = os.path.join(HERE, "runtime", "settings.json")
 
 # .smd 自包含文档格式（v1.2.0）；导入失败落错误日志，相关路由返回明确错误而非静默
@@ -115,8 +115,17 @@ def _rewrite_assets_ref(text, old, new):
 #   .smd → 解包目录 assets/annotations.json（随包分发，_smd.PROTECTED 豁免清理）
 # ---------------------------------------------------------------------------
 ANNOT_NAME = "annotations.json"
+TRANSLATE_DEFAULT_PROMPT = (
+    "你是资深技术译者，把各类英文技术文章（AI、学术、工程等）译成中文。"
+    "逐句完整，否定、限定词、条件与逻辑方向不丢不升，不留未译英文；"
+    "术语按领域通行译法，准确统一，不望文生义，首现括注原文；"
+    "代码、命令、公式、数字、专名原样；只出译文，不增补。"
+)
 LLM_DEFAULTS = {"backend": "lmstudio", "base_url": "", "model": "", "api_key": "",
                 "vision_model": "",   # 识图模型；留空按后端自动（DeepSeek→deepseek-flash）
+                "translate_model": "",  # 翻译模型；留空按后端自动（DeepSeek→deepseek-flash）
+                "translate_mode": "only",  # 翻译方式：only=只译文（默认）；bilingual=双语对照（逐段）
+                "translate_prompt": TRANSLATE_DEFAULT_PROMPT,  # 翻译系统提示词；留空恢复默认
                 "timeout": 180, "max_tokens": 2048, "temperature": 0.7,
                 "web_search": None}   # web_search 由 _norm_web_search_config 填充
 WS_DEFAULTS = {"enabled": False, "backend": "duckduckgo", "api_key": "",
@@ -223,9 +232,16 @@ def _norm_llm_config(cfg):
     backend = str(cfg.get("backend") or "").lower()
     if backend in ("lmstudio", "ollama", "openai", "deepseek"):
         out["backend"] = backend
-    for k in ("base_url", "model", "api_key", "vision_model"):
+    for k in ("base_url", "model", "api_key", "vision_model", "translate_model"):
         v = cfg.get(k)
         out[k] = v.strip() if isinstance(v, str) else ""
+    tmode = str(cfg.get("translate_mode") or "only").strip().lower()
+    out["translate_mode"] = tmode if tmode in ("only", "bilingual") else "only"
+    tp = cfg.get("translate_prompt")
+    if not isinstance(tp, str) or not tp.strip():
+        out["translate_prompt"] = TRANSLATE_DEFAULT_PROMPT
+    else:
+        out["translate_prompt"] = tp.strip()[:8000]
     for k, lo, hi in (("timeout", 5, 600), ("max_tokens", 64, 32768)):
         try:
             out[k] = max(lo, min(hi, int(cfg.get(k, out[k]))))
@@ -289,6 +305,101 @@ def _vision_model_for(cfg):
         return m
     backend = str(cfg.get("backend") or "").lower()
     return _VISION_MODEL_AUTO.get(backend, str(cfg.get("model") or "").strip())
+
+
+# 翻译（选中文字中↔英）：模型留空时按后端自动（DeepSeek→deepseek-flash），其他后端沿用当前模型。
+_TRANSLATE_MODEL_AUTO = {"deepseek": "deepseek-flash"}
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_LATIN_WORD_RE = re.compile(r"[A-Za-z]+")
+
+
+def _translate_model_for(cfg):
+    cfg = cfg if isinstance(cfg, dict) else {}
+    m = str(cfg.get("translate_model") or "").strip()
+    if m:
+        return m
+    backend = str(cfg.get("backend") or "").lower()
+    return _TRANSLATE_MODEL_AUTO.get(backend, str(cfg.get("model") or "").strip())
+
+
+def _translate_target(text):
+    """译向判定：中文为主的选中文本 → 英文（'en'），否则 → 中文（'zh'）。
+
+    按汉字个数与英文词个数比较：汉字多于英文词视为中文为主（中文句子里夹
+    几个英文术语，仍按中文计）。
+    """
+    t = str(text or "")
+    cjk = len(_CJK_RE.findall(t))
+    words = len(_LATIN_WORD_RE.findall(t))
+    if cjk == 0:
+        return "zh"
+    if words == 0:
+        return "en"
+    return "en" if cjk >= words else "zh"
+
+
+TRANSLATE_CHUNK_CHARS = 3000
+
+
+def _split_translate_chunks(text, limit=None):
+    """翻译全文分块：按空行块边界分组，不切断 ``` 代码围栏与 $$ 行间公式；每块 ≤ limit 字符。
+
+    用于非 DeepSeek 后端（本地模型上下文/输出窗口小）长文兜底，逐块翻译再按原顺序拼接。
+    DeepSeek 关闭思考后用整篇单次请求，不走这里。
+    """
+    limit = limit or TRANSLATE_CHUNK_CHARS
+    text = str(text or "")
+    if len(text) <= limit:
+        return [text] if text.strip() else []
+    lines = text.splitlines(keepends=True)
+    blocks, cur = [], []
+    in_fence = False
+    in_math = False
+    for line in lines:
+        st = line.strip()
+        if st.startswith("```"):
+            in_fence = not in_fence
+        elif not in_fence and st.startswith("$$") and st.count("$$") == 1:
+            in_math = not in_math
+        cur.append(line)
+        if not in_fence and not in_math and st == "":
+            blocks.append("".join(cur))
+            cur = []
+    if cur:
+        blocks.append("".join(cur))
+
+    def _split_long(block):
+        out = []
+        while len(block) > limit:
+            cut = block.rfind("\n", 0, limit)
+            if cut <= 0:
+                cut = block.rfind(" ", 0, limit)
+            if cut <= 0:
+                cut = limit
+            elif block[cut:cut + 1] == "\n":
+                cut += 1
+            out.append(block[:cut])
+            block = block[cut:]
+        if block:
+            out.append(block)
+        return out
+
+    pieces = []
+    for b in blocks:
+        if len(b) <= limit:
+            pieces.append(b)
+        else:
+            pieces.extend(_split_long(b))
+    chunks, buf = [], ""
+    for p in pieces:
+        if buf and len(buf) + len(p) > limit:
+            chunks.append(buf)
+            buf = p
+        else:
+            buf += p
+    if buf:
+        chunks.append(buf)
+    return [c for c in chunks if c.strip()]
 
 
 def _normalize_md_math(md):
@@ -1726,6 +1837,60 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 self._send(500, json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False),
                            "application/json; charset=utf-8")
+            return
+        # ---- 翻译：选中文本中↔英，模型用「翻译模型」（留空按后端自动：DeepSeek→deepseek-flash）----
+        if u.path == "/api/translate":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                obj = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            except Exception as e:
+                self._send(200, json.dumps({"ok": False, "error": "请求体解析失败: %s" % e},
+                                           ensure_ascii=False), "application/json; charset=utf-8")
+                return
+            try:
+                if _llm is None:
+                    raise _LLM_ERR("llm_client.py 加载失败，详见 runtime/_llm.err")
+                text = str(obj.get("text", ""))
+                if not text.strip():
+                    self._send(200, json.dumps({"ok": False, "error": "文本内容为空"},
+                                               ensure_ascii=False), "application/json; charset=utf-8")
+                    return
+                if len(text) > 30000:
+                    self._send(200, json.dumps(
+                        {"ok": False, "error": "文本过长（超过 30000 字符），请分段翻译"},
+                        ensure_ascii=False), "application/json; charset=utf-8")
+                    return
+                cfg = _llm_config_from_request(obj)
+                model = _translate_model_for(cfg)
+                if not model and cfg.get("backend") in ("ollama", "openai"):
+                    raise _LLM_ERR("该后端需先在 AI 设置中选择模型")
+                cfg["model"] = model
+                mode = str(obj.get("mode") or cfg.get("translate_mode") or "only").strip().lower()
+                if mode not in ("only", "bilingual"):
+                    mode = "only"
+                target = _translate_target(text)
+                client = _llm.LLMClient(cfg)
+                # DeepSeek 后端已关闭思考模式且上下文/输出窗口大：整篇单次请求，
+                # 避免分块切断段落与术语上下文；本地小上下文模型仍分块兜底。
+                chunks = [text] if cfg.get("backend") == "deepseek" else _split_translate_chunks(text)
+                parts = []
+                for ch in chunks:
+                    part = client.translate(
+                        ch, target, mode == "bilingual",
+                        system_prompt=cfg.get("translate_prompt"))
+                    if not part.strip():
+                        raise _LLM_ERR("模型没有返回内容")
+                    parts.append(part.strip("\n"))
+                result = "\n\n".join(parts).strip()
+                self._send(200, json.dumps({"ok": True, "text": result, "target": target,
+                                            "model": model, "mode": mode},
+                                           ensure_ascii=False),
+                           "application/json; charset=utf-8")
+            except _LLM_ERR as e:
+                self._send(200, json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False),
+                           "application/json; charset=utf-8")
+            except Exception as e:
+                self._send(500, json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
             return
         # ---- LLM 动作路由：业务性失败（连不上/没模型）一律 200 + ok:false，前端统一读 error ----
         if u.path in ("/api/llm-models", "/api/llm-test", "/api/annotate", "/api/rewrite"):

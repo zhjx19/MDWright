@@ -120,8 +120,12 @@ class LLMClient:
         except Exception as e:
             return False, "连接失败：%s" % e
 
-    def chat(self, messages, max_tokens=None, temperature=None):
-        """一次对话，返回回复文本。messages 为 [{"role","content"}, ...]。"""
+    def chat(self, messages, max_tokens=None, temperature=None, no_thinking=False):
+        """一次对话，返回回复文本。messages 为 [{"role","content"}, ...]。
+
+        no_thinking=True 时对 DeepSeek 后端发送 ``thinking: {"type": "disabled"}``
+        （DeepSeek 文档的 OpenAI 格式开关），关闭思考模式、不产生 reasoning_content。
+        """
         mt = max_tokens or self.max_tokens
         tp = temperature if temperature is not None else self.temperature
         if self.backend == "ollama":
@@ -143,6 +147,8 @@ class LLMClient:
             # deepseek-reasoner 不支持采样参数：带上 temperature 可能直接 400
             if not self._is_reasoner():
                 p["temperature"] = tp
+            if no_thinking and self.backend == "deepseek":
+                p["thinking"] = {"type": "disabled"}
             payload = json.dumps(p).encode("utf-8")
         else:
             p = {"messages": messages, "max_tokens": mt, "temperature": tp}
@@ -223,8 +229,20 @@ class LLMClient:
         try:
             data = json.loads(body.decode("utf-8", errors="replace"))
             if self.backend == "ollama":
-                return data.get("message", {}).get("content", "").strip()
-            return data["choices"][0]["message"]["content"].strip()
+                out = (data.get("message", {}).get("content") or "").strip()
+                if data.get("done_reason") == "length":
+                    raise LLMError("模型输出被截断（max_tokens 不足），请调大「最大输出 tokens」后重试")
+                return out
+            choice = data["choices"][0]
+            msg = choice.get("message") or {}
+            content = (msg.get("content") or "").strip()
+            if choice.get("finish_reason") == "length":
+                # 推理模型（如 deepseek-flash）的 reasoning_content 与正文共用 max_tokens；
+                # 预算不够时正文可能为空，绝不能当成功返回。
+                raise LLMError("模型输出被截断（max_tokens 不足），请调大「最大输出 tokens」后重试")
+            return content
+        except LLMError:
+            raise
         except Exception as e:
             raise LLMError("响应解析失败: %s" % e)
 
@@ -245,3 +263,54 @@ class LLMClient:
                 "直接输出备注内容，不要引号、不要'备注：'前缀。")
         return self.chat([{"role": "system", "content": sysp},
                           {"role": "user", "content": text}])
+
+    def translate(self, text, target="zh", bilingual=False, system_prompt=None):
+        """翻译：target='zh' 译成简体中文、'en' 译成英文。
+
+        system_prompt 为 AI 设置里的翻译系统提示词（缺省用通用提示词）；其后追加本次
+        目标语言与输出形态要求（只译文 / 逐段双语对照），如有方向冲突以本次要求为准。
+        """
+        lang = "英文（English）" if target == "en" else "简体中文"
+        base = (system_prompt or "").strip()
+        if base:
+            sysp = (base + "\n\n（本次输出目标语言：%s；若上文写有其他目标语言或方向，以本条为准。）"
+                    % lang)
+        else:
+            sysp = "你是一个专业翻译助手。请把用户给出的文本翻译成%s。" % lang
+        if bilingual:
+            sysp += ("\n\n将译文按原文段落一一对应，融合写成逐段双语对照：每一段先原样保留原文"
+                     "（不改字、不改 Markdown 标记），紧接着另起一段输出该段译文；段落顺序与数量"
+                     "与原文一一对应；代码、公式、链接、数字与专有名词保持原样。"
+                     "只输出双语对照结果本身，不要解释，不要加引号或「译文：」前缀。")
+        else:
+            sysp += ("\n\n保持 Markdown 结构、代码、公式、链接、数字与专有名词原样，"
+                     "译文自然准确；只输出译文本身，不要解释，不要加引号或「译文：」前缀。")
+        msgs = [{"role": "system", "content": sysp},
+                {"role": "user", "content": text}]
+        mt = self._translate_max_tokens(text, bilingual)
+        try:
+            # 翻译不需要思考模式：DeepSeek 后端显式关闭 thinking，避免预算被推理吃掉也更快
+            out = self.chat(msgs, max_tokens=mt, no_thinking=True)
+        except LLMError as e:
+            # 推理模型把预算耗在 reasoning 上导致截断/空正文：加倍预算重试一次
+            if "截断" in str(e) and mt < self._translate_budget_cap():
+                out = self.chat(msgs, max_tokens=min(self._translate_budget_cap(), mt * 2),
+                                no_thinking=True)
+            else:
+                raise
+        if not out.strip():
+            if mt < self._translate_budget_cap():
+                out = self.chat(msgs, max_tokens=min(self._translate_budget_cap(), mt * 2),
+                                no_thinking=True)
+            if not out.strip():
+                raise LLMError("模型没有返回内容（若使用推理模型，请调大「最大输出 tokens」后重试）")
+        return out
+
+    def _translate_budget_cap(self):
+        """翻译单次调用的输出上限：DeepSeek 模型输出窗口大（可整篇单次翻译），给到 131072。"""
+        return 131072 if (self.backend == "deepseek" or self._is_reasoner()) else 8192
+
+    def _translate_max_tokens(self, text, bilingual):
+        n = len(text or "")
+        need = int(n * (2.4 if bilingual else 1.4)) + 1024
+        return min(self._translate_budget_cap(), max(self.max_tokens, need))

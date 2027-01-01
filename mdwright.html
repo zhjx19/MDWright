@@ -178,6 +178,13 @@
     font-size:15px; line-height:1; padding:0 2px; cursor:pointer; border-radius:4px;
   }
   #tabbar .tab-close:hover{color:var(--text); background:var(--accent-soft);}
+  #tabbar .tab-add{
+    flex:0 0 auto; position:sticky; right:0; z-index:1;
+    width:24px; height:24px; padding:0; margin-left:2px; align-self:center;
+    border:1px solid var(--border); border-radius:6px; background:var(--panel);
+    color:var(--muted); font-size:17px; line-height:1; cursor:pointer;
+  }
+  #tabbar .tab-add:hover{background:var(--accent-soft); color:var(--text);}
   #tabbar .outline-toggle{
     flex:0 0 auto; width:24px; height:24px; margin-right:4px;
     border:1px solid var(--border); border-radius:6px; background:var(--editor-bg);
@@ -493,6 +500,9 @@
     .ts-row input[type=color]{width:40px;height:26px;padding:1px;border:1px solid rgba(128,128,128,.35);border-radius:4px;background:none;cursor:pointer;}
     .ts-row input[type=text]{width:190px;background:#1a1d24;color:#e8eaed;border:1px solid rgba(128,128,128,.35);border-radius:6px;padding:4px 8px;}
     body.light .ts-row input[type=text]{background:#f5f6f8;color:#222;}
+    .ts-row.ts-col{flex-direction:column;align-items:stretch;}
+    .ts-row textarea.ts-prompt{width:100%;box-sizing:border-box;min-height:108px;background:#1a1d24;color:#e8eaed;border:1px solid rgba(128,128,128,.35);border-radius:6px;padding:8px 10px;font-family:inherit;font-size:12.5px;line-height:1.55;resize:vertical;}
+    body.light .ts-row textarea.ts-prompt{background:#f5f6f8;color:#222;}
     .ts-row input[type=number]:invalid{border-color:#c66;}
     body.light .ts-row select,body.light .ts-row input[type=number]{background:#f5f6f8;color:#222;}
     .ts-sep{display:flex;align-items:center;justify-content:space-between;margin:12px 0 6px;font-weight:600;opacity:.85;font-size:12px;border-top:1px solid rgba(128,128,128,.22);padding-top:8px;}
@@ -601,6 +611,8 @@
         <button class="menu-item" id="btnAISidebar" role="menuitem">AI 侧栏（Ctrl+Shift+A）</button>
         <div class="menu-sep"></div>
         <button class="menu-item" id="btnPolishSel" role="menuitem">润色选中文字…</button>
+        <button class="menu-item" id="btnTranslateSel" role="menuitem">翻译选中文字…</button>
+        <button class="menu-item" id="btnTranslateDoc" role="menuitem">翻译全文（Ctrl+Shift+T）</button>
         <button class="menu-item" id="btnRagPolish" role="menuitem">RAG 润色选中文字…</button>
         <div class="menu-sep"></div>
         <button class="menu-item" id="btnLLM" role="menuitem">AI 设置…</button>
@@ -807,7 +819,7 @@
 </div>
 <div id="llmOverlay" hidden>
   <div id="llmPanel">
-    <div class="ts-head"><span>AI 设置（润色 / 智能备注 / 截图转文字）</span><button id="llmClose" title="关闭">×</button></div>
+    <div class="ts-head"><span>AI 设置（润色 / 翻译 / 智能备注 / 截图转文字）</span><button id="llmClose" title="关闭">×</button></div>
     <div class="ts-body">
       <div class="ts-row"><label>后端</label>
         <select id="llmBackend" style="width:210px;background:#1a1d24;color:#e8eaed;border:1px solid rgba(128,128,128,.35);border-radius:6px;padding:4px 6px;">
@@ -827,6 +839,18 @@
         </div></div>
       <div class="ts-row"><label>识图模型（截图转文字；留空按后端自动）</label>
         <select id="llmVisionModel" style="width:210px;background:#1a1d24;color:#e8eaed;border:1px solid rgba(128,128,128,.35);border-radius:6px;padding:4px 6px;"></select></div>
+      <div class="ts-row"><label>翻译模型（翻译选中文字 / 全文；留空按后端自动）</label>
+        <select id="llmTranslateModel" style="width:210px;background:#1a1d24;color:#e8eaed;border:1px solid rgba(128,128,128,.35);border-radius:6px;padding:4px 6px;"></select></div>
+      <div class="ts-row"><label>翻译方式（选中文字 / 翻译全文）</label>
+        <select id="llmTranslateMode" style="width:210px;background:#1a1d24;color:#e8eaed;border:1px solid rgba(128,128,128,.35);border-radius:6px;padding:4px 6px;">
+          <option value="only">只译文</option>
+          <option value="bilingual">双语对照（逐段）</option>
+        </select></div>
+      <div class="ts-row ts-col">
+        <label>翻译系统提示词（清空保存则恢复默认）</label>
+        <textarea id="llmTranslatePrompt" class="ts-prompt" rows="5" spellcheck="false" placeholder="留空使用内置的资深技术译者提示词"></textarea>
+        <div style="font-size:11px;color:var(--muted);">双语对照时会在该提示词后自动融合「逐段原文 + 译文」的输出要求。</div>
+      </div>
       <div class="ts-row"><label>超时（秒）</label><input id="llmTimeout" type="number" min="5" max="600" step="5"></div>
       <div class="ts-row"><label>最大输出 tokens</label><input id="llmMaxTok" type="number" min="64" max="32768" step="64"></div>
       <div class="ts-row"><label>温度 temperature（0~2）</label><input id="llmTemp" type="number" min="0" max="2" step="0.1"></div>
@@ -898,14 +922,14 @@
 </div>
 <div id="rwOverlay" hidden>
   <div id="rwPanel">
-    <div class="ts-head"><span>AI 润色预览</span><button id="rwClose" title="关闭">×</button></div>
+    <div class="ts-head"><span id="rwTitle">AI 润色预览</span><button id="rwClose" title="关闭">×</button></div>
     <div class="ts-body" style="display:flex;gap:12px;align-items:stretch;">
       <div style="flex:1;min-width:0;display:flex;flex-direction:column;">
         <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">原文</div>
         <div id="rwOrig" style="flex:1;background:#1a1d24;border-radius:8px;padding:10px 12px;font-family:var(--mono);font-size:13px;max-height:300px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:#c8d0e0;"></div>
       </div>
       <div style="flex:1;min-width:0;display:flex;flex-direction:column;">
-        <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">润色后（可先手动微调）</div>
+        <div id="rwNewLabel" style="font-size:12px;color:var(--muted);margin-bottom:6px;">润色后（可先手动微调）</div>
         <textarea id="rwNew" style="flex:1;min-height:150px;background:#1a1d24;color:#e8eaed;border:1px solid #3a4358;border-radius:8px;padding:10px 12px;font-family:var(--mono);font-size:13px;resize:vertical;white-space:pre-wrap;"></textarea>
       </div>
     </div>
@@ -2695,6 +2719,12 @@ function parseMarkdown(src, fx){
   document.getElementById('btnPolishSel').addEventListener('click',function(){
     document.getElementById('selPolish').click();
   });
+  document.getElementById('btnTranslateSel').addEventListener('click',function(){
+    translateSelection();
+  });
+  document.getElementById('btnTranslateDoc').addEventListener('click',function(){
+    translateDocument();
+  });
   document.getElementById('btnRagPolish').addEventListener('click',function(){
     document.getElementById('selRagPolish').click();
   });
@@ -2755,6 +2785,7 @@ function parseMarkdown(src, fx){
       {t:'Mermaid',k:'insMermaid'},
       {t:'代码块',k:'insCode'},
       {t:'脚注',k:'insFootnote'}]},
+    {t:'翻译选中文字',k:'translateSel'},
     {sep:1},
     {t:'运行选中代码',k:'runSel'}
   ];
@@ -2839,6 +2870,7 @@ function parseMarkdown(src, fx){
     if(kind==='insImage'){ insertImage(); return; }
     if(kind==='insMermaid'){ insertMermaid(); return; }
     if(kind==='insFootnote'){ insertFootnote(); return; }
+    if(kind==='translateSel'){ translateSelection(); return; }
     if(kind==='runSel'){ runSelection(); return; }
     if(kind==='pasteText'){ imageToMarkdown(); return; }
     if(kind==='paste'){
@@ -3771,6 +3803,7 @@ function parseMarkdown(src, fx){
           +'<span class="tab-name">'+escapeHtml(t.name)+'</span>'
           +'<button class="tab-close" type="button" title="关闭标签" aria-label="关闭标签">×</button></div>';
     }
+    html+='<button class="tab-add" type="button" id="tabAdd" title="新建空白文档（Ctrl+N）" aria-label="新建空白文档">+</button>';
     tabbarEl.innerHTML=html;
     var ob=document.getElementById('outlineToggle');
     if(ob) ob.addEventListener('click',function(){
@@ -3864,6 +3897,7 @@ function parseMarkdown(src, fx){
     else renderTabs();
   }
   tabbarEl.addEventListener('click',function(e){
+    if(e.target.closest('.tab-add')){ newDoc(); return; }
     var tab=e.target.closest('.tab');
     if(!tab) return;
     var id=parseInt(tab.getAttribute('data-id'),10);
@@ -4515,6 +4549,14 @@ function parseMarkdown(src, fx){
       if (tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||(ae&&ae.isContentEditable&&ae!==editor)) return;
       e.preventDefault();
       imageToMarkdown();
+    }
+    /* Ctrl+Shift+T：翻译全文（当前页 md 文档） */
+    if ((e.ctrlKey||e.metaKey) && e.shiftKey && (e.key==='t'||e.key==='T')){
+      var ae2=document.activeElement;
+      var tag2=ae2&&ae2.tagName?ae2.tagName.toUpperCase():'';
+      if (tag2==='INPUT'||tag2==='TEXTAREA'||tag2==='SELECT'||(ae2&&ae2.isContentEditable&&ae2!==editor)) return;
+      e.preventDefault();
+      translateDocument();
     }
   });
   var quickDirs = null;
@@ -5327,6 +5369,10 @@ function parseMarkdown(src, fx){
     annOpenModal(id);
   });
   var rwCtx=null;   /* {s,e,text} 替换目标快照 */
+  function rwSetLabels(title, newLabel){
+    document.getElementById('rwTitle').textContent=title;
+    document.getElementById('rwNewLabel').textContent=newLabel;
+  }
   document.getElementById('selPolish').addEventListener('click',function(){
     var r=getSel();
     if(r.e<=r.s){ selTools.hidden=true; return; }
@@ -5335,6 +5381,7 @@ function parseMarkdown(src, fx){
     selTools.hidden=true;
     rwCtx={s:r.s,e:r.e,text:txt};
     document.getElementById('rwOrig').textContent=txt;
+    rwSetLabels('AI 润色预览','润色后（可先手动微调）');
     var ta=document.getElementById('rwNew');
     ta.disabled=true; ta.value='润色中…（本地模型可能需要一些时间）';
     document.getElementById('rwOverlay').hidden=false;
@@ -5362,6 +5409,7 @@ function parseMarkdown(src, fx){
     selTools.hidden=true;
     rwCtx={s:r.s,e:r.e,text:txt};
     document.getElementById('rwOrig').textContent=txt;
+    rwSetLabels('AI 润色预览','润色后（可先手动微调）');
     var ta=document.getElementById('rwNew');
     ta.disabled=true; ta.value='检索知识库并润色中…（RAG 冷启动或本地模型可能需要一些时间）';
     document.getElementById('rwOverlay').hidden=false;
@@ -5376,6 +5424,26 @@ function parseMarkdown(src, fx){
       })
       .catch(function(e){ if(rwCtx){ ta.disabled=false; showToast('RAG 润色失败：'+e.message); closeRw(); } });
   });
+  /* 按快照 {s,e,text} 定位并覆盖写入；文档在异步期间变过就按原文重找，
+     找不到则报错不写。返回是否写入。 */
+  function replaceRangeSnapshot(ctx, nv){
+    var orig=ctx.text, now=getText();
+    var s=ctx.s, e=ctx.e;
+    if(now.substring(s,e)!==orig){
+      var ix=now.indexOf(orig);
+      if(ix<0){ showToast('原文已变化，无法定位选区，请重新选择后重试。'); return false; }
+      s=ix; e=ix+orig.length;
+    }
+    /* 走 setText 而不是 insertPlainText：execCommand('insertText') 会吞掉译文里的换行，
+       双语对照（逐段）写入时行结构必须保住。批注按内存快照重新锚定。 */
+    setText(now.substring(0,s)+nv+now.substring(e));
+    if(typeof annReanchorLocal==='function'){ try{ annReanchorLocal(); }catch(ex){} }
+    var pos=s+nv.length;
+    setSel(pos,pos);
+    editor.focus();
+    scheduleRender();scheduleSave();
+    return true;
+  }
   function closeRw(){ rwCtx=null; document.getElementById('rwOverlay').hidden=true; }
   document.getElementById('rwClose').addEventListener('click',closeRw);
   document.getElementById('rwOverlay').addEventListener('click',function(e){ if(e.target===this) closeRw(); });
@@ -5383,19 +5451,59 @@ function parseMarkdown(src, fx){
     if(!rwCtx) return;
     var nv=document.getElementById('rwNew').value;
     var orig=rwCtx.text;
-    var now=getText();
-    var s=rwCtx.s,e=rwCtx.e;
-    if(now.substring(s,e)!==orig){
-      var ix=now.indexOf(orig);            /* 文档变了：按原文快照重找 */
-      if(ix<0){ showToast('原文已变化，无法定位选区，请重新选择后重试。'); return; }
-      s=ix; e=ix+orig.length;
-    }
+    var ctx=rwCtx;
     closeRw();
     if(nv===orig) return;                  /* 无变化 */
-    setSel(s,e);
-    insertPlainText(nv);                   /* 覆盖选区（含内部批注 span 一并替换，观察器自动剪枝） */
-    scheduleRender();scheduleSave();
+    replaceRangeSnapshot(ctx,nv);
   });
+  /* 翻译选中文字：中文为主 → 英文，否则 → 中文（方向由服务端判定并回传 target）。
+     不弹窗，结果直接写入：只译文替换选区；双语对照（逐段）用模型输出替换选区。 */
+  function translateSelection(){
+    var r=getSel();
+    if(r.e<=r.s){ selTools.hidden=true; showToast('请先选中要翻译的文字'); return; }
+    var txt=getText().substring(r.s,r.e);
+    if(!txt.trim()){ selTools.hidden=true; showToast('选中内容为空'); return; }
+    if(txt.length>30000){ selTools.hidden=true; showToast('选中文字过长（超过 30000 字符），请分段选中翻译'); return; }
+    selTools.hidden=true;
+    var ctx={s:r.s,e:r.e,text:txt};
+    showToast('翻译中…（本地模型可能需要一些时间）');
+    fetch('/api/translate',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({text:txt})})
+      .then(function(res){return res.json();})
+      .then(function(j){
+        if(j&&j.ok){
+          var nv=(j.text||'');
+          if(!nv.trim()){ showToast('翻译失败：模型没有返回内容'); return; }
+          if(replaceRangeSnapshot(ctx,nv)){
+            showToast(j.mode==='bilingual'?'已写入双语对照译文':'已写入译文');
+          }
+        }
+        else{ showToast('翻译失败：'+((j&&j.error)||'未知错误')+'\n可在工具栏「AI」里检查后端配置。'); }
+      })
+      .catch(function(e){ showToast('翻译失败：'+e.message); });
+  }
+  /* 翻译全文：翻译当前页整篇 md，按设置直接写入整篇（只译文替换全文；双语对照逐段交错）。 */
+  function translateDocument(){
+    var src=getText();
+    if(!src.trim()){ showToast('文档内容为空'); return; }
+    if(src.length>30000){ showToast('文档过长（超过 30000 字符），请分段选中翻译'); return; }
+    var tabId=activeTabId;
+    showToast('正在翻译全文…（本地模型可能需要一些时间）');
+    fetch('/api/translate',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({text:src})})
+      .then(function(res){return res.json();})
+      .then(function(j){
+        if(!(j&&j.ok)){ showToast('翻译失败：'+((j&&j.error)||'未知错误')+'\n可在工具栏「AI」里检查后端配置。'); return; }
+        var nv=(j.text||'');
+        if(!nv.trim()){ showToast('翻译失败：模型没有返回内容'); return; }
+        if(activeTabId!==tabId){ showToast('文档已切换，翻译结果未写入'); return; }
+        if(getText()!==src){ showToast('文档内容已变化，翻译结果未写入，请重试'); return; }
+        if(replaceRangeSnapshot({s:0,e:src.length,text:src},nv)){
+          showToast(j.mode==='bilingual'?'已写入全文双语对照':'已写入全文译文');
+        }
+      })
+      .catch(function(e){ showToast('翻译失败：'+e.message); });
+  }
 
   /* ── AI 侧栏：选区上下文 + 骨架（入口 / 拖宽 / 开关）───── */
   var aiPane=document.getElementById('aiPane');
@@ -5677,6 +5785,7 @@ function parseMarkdown(src, fx){
       o.value=''; o.textContent='（点「刷新」拉取模型列表）';
       sel.appendChild(o); sel.value='';
       llmVisionFill(models);   /* 空列表也要有「自动」这一项可选 */
+      llmTranslateFill(models);
       return;
     }
     for(var i=0;i<models.length;i++){
@@ -5692,6 +5801,7 @@ function parseMarkdown(src, fx){
       sel.value=selected;
     }
     llmVisionFill(models);   /* 同一份模型列表也刷到识图下拉（保留已选值） */
+    llmTranslateFill(models);
   }
   /* 识图模型下拉：首项「自动」= 服务端按后端给默认（DeepSeek→deepseek-flash）。
      选中值单独存 llmVisionWant：拉列表时会重建 options，不能靠 select 自己记住。 */
@@ -5721,6 +5831,33 @@ function parseMarkdown(src, fx){
     llmVisionWant=this.value||'';
   });
   llmVisionFill([]);   /* 打开面板前下拉也有「自动」这一项，不留空壳 */
+  /* 翻译模型下拉：与识图模型同款；自动 = 服务端按后端给默认（DeepSeek→deepseek-flash）。 */
+  var llmTranslateWant='';
+  function llmTranslateFill(models){
+    var sel=document.getElementById('llmTranslateModel');
+    if(!sel) return;
+    sel.innerHTML='';
+    var auto=document.createElement('option');
+    auto.value=''; auto.textContent='（自动：DeepSeek 用 deepseek-flash）';
+    sel.appendChild(auto);
+    var list=models||[];
+    for(var i=0;i<list.length;i++){
+      if(!list[i]) continue;
+      var op=document.createElement('option');
+      op.value=list[i]; op.textContent=list[i];
+      sel.appendChild(op);
+    }
+    if(llmTranslateWant&&list.indexOf(llmTranslateWant)<0){
+      var ox=document.createElement('option');
+      ox.value=llmTranslateWant; ox.textContent=llmTranslateWant+'（列表外）';
+      sel.appendChild(ox);
+    }
+    sel.value=llmTranslateWant||'';
+  }
+  document.getElementById('llmTranslateModel').addEventListener('change',function(){
+    llmTranslateWant=this.value||'';
+  });
+  llmTranslateFill([]);
   function wsCfgFromForm(){
     return {
       enabled:document.getElementById('wsEnabled').checked,
@@ -5768,6 +5905,9 @@ function parseMarkdown(src, fx){
       base_url:document.getElementById('llmBase').value.trim(),
       model:document.getElementById('llmModel').value,
       vision_model:llmVisionWant||'',
+      translate_model:llmTranslateWant||'',
+      translate_mode:document.getElementById('llmTranslateMode').value||'only',
+      translate_prompt:document.getElementById('llmTranslatePrompt').value,
       api_key:document.getElementById('llmKey').value.trim(),
       timeout:parseInt(document.getElementById('llmTimeout').value,10)||180,
       max_tokens:parseInt(document.getElementById('llmMaxTok').value,10)||2048,
@@ -5809,6 +5949,9 @@ function parseMarkdown(src, fx){
       document.getElementById('wsMax').value=ws.max_results||3;
       wsSyncRows();
       llmVisionWant=c.vision_model||'';
+      llmTranslateWant=c.translate_model||'';
+      document.getElementById('llmTranslateMode').value=c.translate_mode||'only';
+      document.getElementById('llmTranslatePrompt').value=c.translate_prompt||'';
       llmFillModels(c.model?[c.model]:[],c.model);
       if(j.rag){
         document.getElementById('ragPath').value=j.rag.path||'';
